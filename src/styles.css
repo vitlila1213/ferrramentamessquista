@@ -27,6 +27,8 @@
 }
 
 * { box-sizing: border-box; }
+/* tamanho padrão dos ícones (regras mais abaixo, como .btn svg, sobrescrevem) */
+svg[aria-hidden="true"] { width: 20px; height: 20px; flex-shrink: 0; }
 html, body { margin: 0; padding: 0; }
 body {
   background: var(--bg);
