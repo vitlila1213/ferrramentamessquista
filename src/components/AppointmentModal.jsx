@@ -1,0 +1,140 @@
+import { useState } from 'react';
+import { api, addDays, dateLong, dm, money, todayISO, weekStart } from '../api.js';
+import { useAuth } from '../auth.jsx';
+import { Field, Icon, Modal, StatusBadge, useToast } from '../ui.jsx';
+import { useCatalog } from './useCatalog.js';
+
+export default function AppointmentModal({ appt, onClose, onSaved }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const { services, products, barbers } = useCatalog();
+  const isAdmin = user.role === 'admin';
+  const wk = appt.weekKey || weekStart(appt.date);
+
+  const [date, setDate] = useState(appt.date);
+  const [time, setTime] = useState(appt.time);
+  const [serviceId, setServiceId] = useState(appt.serviceId || '');
+  const [barberId, setBarberId] = useState(appt.barberId || '');
+  const [notes, setNotes] = useState(appt.notes || '');
+  const [items, setItems] = useState((appt.products || []).map((p) => ({ productId: p.productId, qty: p.qty })));
+  const [busy, setBusy] = useState(false);
+
+  const activeServices = services.filter((s) => s.active || s.id === appt.serviceId);
+  const activeProducts = products.filter((p) => p.active);
+  const productsTotal = items.reduce((s, it) => s + (products.find((p) => p.id === it.productId)?.price || 0) * it.qty, 0);
+  const t = todayISO();
+
+  const saveBase = async () => {
+    const body = { serviceId, barberId, notes };
+    if (isAdmin) Object.assign(body, { date, time });
+    return api(`/appointments/${appt.id}`, { method: 'PUT', body });
+  };
+
+  const run = async (fn, msg) => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(msg);
+      onSaved();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = () => run(saveBase, date !== appt.date || time !== appt.time ? 'Corte realocado ✔' : 'Alterações salvas');
+  const setStatus = (status) =>
+    run(async () => {
+      await saveBase();
+      await api(`/appointments/${appt.id}/status`, { method: 'POST', body: { status, serviceId, products: items } });
+    }, status === 'done' ? 'Corte registrado ✔' : status === 'missed' ? 'Falta registrada' : 'Corte reaberto');
+
+  const addItem = () => activeProducts[0] && setItems([...items, { productId: activeProducts[0].id, qty: 1 }]);
+
+  const isDone = appt.status === 'done' || appt.status === 'missed';
+
+  return (
+    <Modal
+      title={appt.clientName}
+      onClose={onClose}
+      footer={
+        <>
+          {isDone ? (
+            <button className="btn" disabled={busy} onClick={() => setStatus('scheduled')}>Reabrir</button>
+          ) : (
+            <button className="btn danger" disabled={busy || date > t} onClick={() => setStatus('missed')}>Faltou</button>
+          )}
+          <button className="btn" disabled={busy} onClick={save}>Salvar</button>
+          {appt.status !== 'done' && (
+            <button className="btn primary" disabled={busy || date > t} onClick={() => setStatus('done')} title={date > t ? 'Só é possível concluir no dia do corte' : ''}>
+              <Icon name="check" />Realizado
+            </button>
+          )}
+          {appt.status === 'done' && (
+            <button className="btn primary" disabled={busy} onClick={() => setStatus('done')}><Icon name="check" />Atualizar</button>
+          )}
+        </>
+      }
+    >
+      <div className="row between wrap">
+        <div>
+          <div style={{ fontWeight: 600 }}>{dateLong(appt.date)} · {appt.time}</div>
+          <div className="tiny muted">Semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.clientPhone ? ` · ${appt.clientPhone}` : ''}</div>
+        </div>
+        <StatusBadge appt={appt} />
+      </div>
+
+      {isAdmin && !isDone && (
+        <div className="card" style={{ background: 'var(--surface-2)' }}>
+          <h3 style={{ marginBottom: 10 }}>Realocar dia</h3>
+          <div className="form-grid">
+            <Field label="Nova data (mesma semana)">
+              <input className="input" type="date" value={date} min={wk} max={addDays(wk, 6)} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            <Field label="Horário">
+              <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+            </Field>
+          </div>
+          <p className="tiny muted" style={{ marginTop: 8 }}>O cliente precisa cortar 1 vez em cada semana — só é possível mover dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}.</p>
+        </div>
+      )}
+
+      <div className="form-grid">
+        <Field label="Serviço">
+          <select className="input" value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
+            <option value="">Selecione…</option>
+            {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name} · {money(s.price)}</option>)}
+          </select>
+        </Field>
+        <Field label="Barbeiro">
+          <select className="input" value={barberId} onChange={(e) => setBarberId(e.target.value)}>
+            <option value="">—</option>
+            {barbers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </Field>
+      </div>
+
+      <div className="col">
+        <div className="row between">
+          <label className="small muted">Produtos vendidos (opcional)</label>
+          <button className="btn sm" onClick={addItem} disabled={!activeProducts.length}><Icon name="plus" />Produto</button>
+        </div>
+        {items.map((it, i) => (
+          <div key={i} className="row">
+            <select className="input grow" value={it.productId} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, productId: e.target.value } : x)))}>
+              {products.filter((p) => p.active || p.id === it.productId).map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.price)}</option>)}
+            </select>
+            <input className="input" style={{ width: 72 }} type="number" min="1" value={it.qty} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(e.target.value)) } : x)))} />
+            <button className="btn ghost icon" onClick={() => setItems(items.filter((_, j) => j !== i))} aria-label="Remover"><Icon name="x" /></button>
+          </div>
+        ))}
+        {items.length > 0 && <div className="small right">Total produtos: <b>{money(productsTotal)}</b></div>}
+      </div>
+
+      <Field label="Observações">
+        <textarea className="input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ex.: preferiu máquina 2 nas laterais" />
+      </Field>
+    </Modal>
+  );
+}
