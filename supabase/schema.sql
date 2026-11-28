@@ -1,41 +1,47 @@
--- Barbearia Mesquita · esquema para migração ao Supabase (Postgres)
--- Espelha as coleções do banco local em server/data/db.json.
--- Autenticação: usar Supabase Auth; a tabela profiles guarda o papel (role).
+-- Barbearia Mesquita · esquema do banco (Supabase / Postgres)
+-- Aplicado automaticamente por:  npm run db:setup
+-- Todo acesso passa pela API (server/), que conecta com a connection string.
+-- RLS fica ligado SEM políticas: a API pública do Supabase (anon key) não acessa nada.
 
-create extension if not exists "pgcrypto";
+create extension if not exists pgcrypto;
 
-create type user_role as enum ('admin', 'collaborator', 'client');
-create type sub_status as enum ('active', 'paused', 'canceled');
-create type appt_status as enum ('scheduled', 'done', 'missed');
-create type pay_status as enum ('pending', 'paid');
-
-create table settings (
+create table if not exists settings (
   id int primary key default 1 check (id = 1),
   shop_name text not null default 'Barbearia Mesquita',
   reminder_eve_hour int not null default 19,
-  reminder_day_hour int not null default 8
+  reminder_day_hour int not null default 8,
+  vapid_public text,
+  vapid_private text
 );
-insert into settings default values;
+insert into settings (id) values (1) on conflict do nothing;
 
-create table profiles (
-  id uuid primary key references auth.users on delete cascade,
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
   name text not null,
-  email text,
-  phone text,
-  role user_role not null default 'client',
+  email text not null default '',
+  phone text not null default '',
+  role text not null check (role in ('admin', 'collaborator', 'client')),
+  password_hash text not null,
   active boolean not null default true,
   created_at timestamptz not null default now()
 );
+create unique index if not exists users_email_key on users (lower(email)) where email <> '';
 
-create table plans (
+create table if not exists sessions (
+  token text primary key,
+  user_id uuid not null references users on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists plans (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   price numeric(10,2) not null default 0,
-  description text,
+  description text not null default '',
   active boolean not null default true
 );
 
-create table services (
+create table if not exists services (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   price numeric(10,2) not null default 0,
@@ -43,7 +49,7 @@ create table services (
   active boolean not null default true
 );
 
-create table products (
+create table if not exists products (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   price numeric(10,2) not null default 0,
@@ -51,76 +57,95 @@ create table products (
   active boolean not null default true
 );
 
-create table subscriptions (
+create table if not exists subscriptions (
   id uuid primary key default gen_random_uuid(),
-  client_id uuid not null references profiles on delete cascade,
+  client_id uuid not null references users on delete cascade,
   plan_id uuid not null references plans,
   price numeric(10,2) not null,
   weekday smallint not null check (weekday between 0 and 6), -- 0 = domingo
-  time time not null,
-  barber_id uuid references profiles,
-  default_service_id uuid references services,
+  time text not null,                                         -- HH:MM
+  barber_id uuid references users on delete set null,
+  default_service_id uuid references services on delete set null,
   start_date date not null default current_date,
   end_date date,
-  status sub_status not null default 'active'
+  status text not null default 'active' check (status in ('active', 'paused', 'canceled'))
 );
+create index if not exists subscriptions_client_idx on subscriptions (client_id);
 
-create table appointments (
+create table if not exists appointments (
   id uuid primary key default gen_random_uuid(),
-  client_id uuid not null references profiles on delete cascade,
+  client_id uuid not null references users on delete cascade,
   subscription_id uuid not null references subscriptions on delete cascade,
   date date not null,
-  time time not null,
+  time text not null,
   week_key date not null, -- segunda-feira da semana
-  service_id uuid references services,
-  barber_id uuid references profiles,
-  status appt_status not null default 'scheduled',
-  notes text default '',
+  service_id uuid references services on delete set null,
+  barber_id uuid references users on delete set null,
+  status text not null default 'scheduled' check (status in ('scheduled', 'done', 'missed')),
+  notes text not null default '',
   notified_eve timestamptz,
   notified_day timestamptz,
   completed_at timestamptz,
-  completed_by uuid references profiles,
-  -- regra: 1 corte por semana por assinatura
-  unique (subscription_id, week_key),
-  -- regra: a data precisa estar dentro da semana
-  check (date between week_key and week_key + 6)
+  completed_by uuid references users on delete set null,
+  constraint one_per_week unique (subscription_id, week_key),          -- 1 corte por semana
+  constraint date_in_week check (date between week_key and week_key + 6) -- realocação só na mesma semana
 );
-create index on appointments (date);
-create index on appointments (client_id, date);
+create index if not exists appointments_date_idx on appointments (date);
+create index if not exists appointments_client_idx on appointments (client_id, date);
 
-create table appointment_products (
+create table if not exists appointment_products (
   id uuid primary key default gen_random_uuid(),
   appointment_id uuid not null references appointments on delete cascade,
-  product_id uuid not null references products,
+  product_id uuid references products on delete set null,
+  name text not null default '',
   qty int not null check (qty > 0),
   price numeric(10,2) not null
 );
+create index if not exists appointment_products_appt_idx on appointment_products (appointment_id);
 
-create table payments (
+create table if not exists payments (
   id uuid primary key default gen_random_uuid(),
-  client_id uuid not null references profiles on delete cascade,
+  client_id uuid not null references users on delete cascade,
   subscription_id uuid not null references subscriptions on delete cascade,
-  month char(7) not null, -- YYYY-MM
+  month text not null, -- YYYY-MM
   amount numeric(10,2) not null,
-  status pay_status not null default 'pending',
+  status text not null default 'pending' check (status in ('pending', 'paid')),
   paid_at timestamptz,
   method text,
   unique (subscription_id, month)
 );
+create index if not exists payments_month_idx on payments (month);
 
-create table push_subscriptions (
+create table if not exists push_subscriptions (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references profiles on delete cascade,
+  user_id uuid not null references users on delete cascade,
   endpoint text not null unique,
   keys jsonb not null,
   created_at timestamptz not null default now()
 );
 
--- ---------- RLS ----------
-create or replace function my_role() returns user_role language sql stable security definer as
-$$ select role from profiles where id = auth.uid() $$;
+create or replace view appointment_view with (security_invoker = true) as
+select a.*,
+       c.name as client_name,
+       c.phone as client_phone,
+       s.name as service_name,
+       b.name as barber_name,
+       coalesce(p.total, 0) as products_total,
+       coalesce(p.items, '[]'::json) as products
+from appointments a
+join users c on c.id = a.client_id
+left join services s on s.id = a.service_id
+left join users b on b.id = a.barber_id
+left join lateral (
+  select sum(ap.qty * ap.price) as total,
+         json_agg(json_build_object('productId', ap.product_id, 'name', ap.name, 'qty', ap.qty, 'price', ap.price)) as items
+  from appointment_products ap where ap.appointment_id = a.id
+) p on true;
 
-alter table profiles enable row level security;
+-- Segurança: bloqueia a API REST pública do Supabase para estas tabelas.
+alter table settings enable row level security;
+alter table users enable row level security;
+alter table sessions enable row level security;
 alter table plans enable row level security;
 alter table services enable row level security;
 alter table products enable row level security;
@@ -129,38 +154,8 @@ alter table appointments enable row level security;
 alter table appointment_products enable row level security;
 alter table payments enable row level security;
 alter table push_subscriptions enable row level security;
-alter table settings enable row level security;
-
--- catálogo: todos leem, admin escreve
-create policy "catalogo leitura" on plans for select using (auth.role() = 'authenticated');
-create policy "catalogo admin" on plans for all using (my_role() = 'admin');
-create policy "servicos leitura" on services for select using (auth.role() = 'authenticated');
-create policy "servicos admin" on services for all using (my_role() = 'admin');
-create policy "produtos leitura" on products for select using (auth.role() = 'authenticated');
-create policy "produtos admin" on products for all using (my_role() = 'admin');
-create policy "settings leitura" on settings for select using (auth.role() = 'authenticated');
-create policy "settings admin" on settings for update using (my_role() = 'admin');
-
--- perfis: cada um vê o seu; equipe vê todos; admin edita
-create policy "perfil proprio" on profiles for select using (id = auth.uid() or my_role() in ('admin','collaborator'));
-create policy "perfil admin" on profiles for all using (my_role() = 'admin');
-
--- assinaturas / agendamentos: cliente vê os seus; equipe vê todos
-create policy "subs leitura" on subscriptions for select using (client_id = auth.uid() or my_role() in ('admin','collaborator'));
-create policy "subs admin" on subscriptions for all using (my_role() = 'admin');
-create policy "appt leitura" on appointments for select using (client_id = auth.uid() or my_role() in ('admin','collaborator'));
-create policy "appt equipe" on appointments for update using (my_role() in ('admin','collaborator'));
-create policy "appt admin" on appointments for all using (my_role() = 'admin');
-create policy "appt prod leitura" on appointment_products for select using (my_role() in ('admin','collaborator') or exists (select 1 from appointments a where a.id = appointment_id and a.client_id = auth.uid()));
-create policy "appt prod equipe" on appointment_products for all using (my_role() in ('admin','collaborator'));
-
--- pagamentos: cliente vê os seus; admin gerencia
-create policy "pag leitura" on payments for select using (client_id = auth.uid() or my_role() = 'admin');
-create policy "pag admin" on payments for all using (my_role() = 'admin');
-
--- push: cada usuário gerencia as próprias inscrições
-create policy "push proprio" on push_subscriptions for all using (user_id = auth.uid());
-
--- Observação: geração dos cortes semanais, cobranças mensais e o envio dos lembretes
--- (1 dia antes e no dia) devem rodar numa Edge Function agendada (pg_cron) usando a
--- service_role key — mesma lógica de server/logic.js e server/push.js.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on all tables in schema public from anon, authenticated';
+  end if;
+end $$;

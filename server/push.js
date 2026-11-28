@@ -1,31 +1,36 @@
-// Web Push (VAPID) + agendador de lembretes.
-import fs from 'node:fs';
-import path from 'node:path';
+// Web Push (VAPID) + lembretes de corte.
 import webpush from 'web-push';
-import { load, save, DATA_DIR } from './db.js';
-import { today, addDays, parseISO, WEEKDAYS, ensureAppointments, currentMonth, shiftMonth } from './logic.js';
+import { q, one } from './db.js';
+import { today, addDays, parseISO, WEEKDAYS, pad, ensureAppointments } from './logic.js';
 
-const VAPID_FILE = path.join(DATA_DIR, 'vapid.json');
-let keys;
+let keys = null;
 
-export function initPush() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+/** Chaves VAPID: variáveis de ambiente ou geradas uma vez e guardadas no banco. */
+async function ensureKeys() {
+  if (keys) return keys;
   if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
     keys = { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY };
-  } else if (fs.existsSync(VAPID_FILE)) {
-    keys = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
   } else {
-    keys = webpush.generateVAPIDKeys();
-    fs.writeFileSync(VAPID_FILE, JSON.stringify(keys, null, 2));
+    let s = await one('select vapid_public, vapid_private from settings where id = 1');
+    if (!s?.vapidPublic) {
+      const k = webpush.generateVAPIDKeys();
+      // só grava se ainda estiver vazio (evita corrida entre instâncias)
+      await q('update settings set vapid_public = $1, vapid_private = $2 where id = 1 and vapid_public is null', [k.publicKey, k.privateKey]);
+      s = await one('select vapid_public, vapid_private from settings where id = 1');
+    }
+    keys = { publicKey: s.vapidPublic, privateKey: s.vapidPrivate };
   }
-  webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:contato@barbeariamesquita.local', keys.publicKey, keys.privateKey);
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:contato@barbeariamesquita.com.br', keys.publicKey, keys.privateKey);
+  return keys;
 }
 
-export const publicKey = () => keys.publicKey;
+export async function publicKey() {
+  return (await ensureKeys()).publicKey;
+}
 
 export async function sendToUser(userId, payload) {
-  const db = load();
-  const subs = db.pushSubscriptions.filter((s) => s.userId === userId);
+  await ensureKeys();
+  const subs = await q('select * from push_subscriptions where user_id = $1', [userId]);
   let sent = 0;
   for (const s of subs) {
     try {
@@ -33,8 +38,7 @@ export async function sendToUser(userId, payload) {
       sent++;
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) {
-        db.pushSubscriptions = db.pushSubscriptions.filter((x) => x.id !== s.id);
-        save();
+        await q('delete from push_subscriptions where id = $1', [s.id]);
       } else {
         console.warn('[push] falha ao enviar:', e.statusCode || e.message);
       }
@@ -45,49 +49,56 @@ export async function sendToUser(userId, payload) {
 
 const fmtDate = (s) => {
   const d = parseISO(s);
-  return `${WEEKDAYS[d.getDay()].toLowerCase()}, ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return `${WEEKDAYS[d.getDay()].toLowerCase()}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
 };
 
-/** Roda a cada minuto: lembrete 1 dia antes e no dia do corte. */
+/** Lembrete 1 dia antes e no dia do corte. Idempotente: pode rodar a cada hora/minuto. */
 export async function runReminders() {
-  const db = load();
   const now = new Date();
   const hour = now.getHours();
+  const nowHM = `${pad(hour)}:${pad(now.getMinutes())}`;
   const t = today();
   const tomorrow = addDays(t, 1);
-  ensureAppointments(currentMonth());
-  ensureAppointments(shiftMonth(currentMonth(), 1));
-  const { reminderEveHour = 19, reminderDayHour = 8, shopName = 'Barbearia Mesquita' } = db.settings;
+  await ensureAppointments(t, tomorrow);
+  const s = await one('select shop_name, reminder_eve_hour, reminder_day_hour from settings where id = 1');
+  const shop = s?.shopName || 'Barbearia Mesquita';
+  let sent = 0;
 
-  for (const a of db.appointments) {
-    if (a.status !== 'scheduled') continue;
-    a.notified = a.notified || {};
-    if (a.date === tomorrow && hour >= reminderEveHour && !a.notified.eve) {
-      a.notified.eve = new Date().toISOString();
-      save();
-      await sendToUser(a.clientId, {
+  if (hour >= (s?.reminderEveHour ?? 19)) {
+    // marca antes de enviar para nunca duplicar
+    const eve = await q(
+      `update appointments set notified_eve = now()
+        where date = $1 and status = 'scheduled' and notified_eve is null
+          and exists (select 1 from push_subscriptions p where p.user_id = appointments.client_id)
+        returning id, client_id, date, time`,
+      [tomorrow]
+    );
+    for (const a of eve) {
+      sent += await sendToUser(a.clientId, {
         title: 'Amanhã é dia de corte! ✂️',
-        body: `Seu horário na ${shopName} é amanhã (${fmtDate(a.date)}) às ${a.time}.`,
+        body: `Seu horário na ${shop} é amanhã (${fmtDate(a.date)}) às ${a.time}.`,
         url: '/',
         tag: `eve-${a.id}`,
       });
     }
-    const nowHM = `${String(hour).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    if (a.date === t && hour >= reminderDayHour && nowHM < a.time && !a.notified.day) {
-      a.notified.day = new Date().toISOString();
-      save();
-      await sendToUser(a.clientId, {
+  }
+
+  if (hour >= (s?.reminderDayHour ?? 8)) {
+    const day = await q(
+      `update appointments set notified_day = now()
+        where date = $1 and status = 'scheduled' and notified_day is null and time > $2
+          and exists (select 1 from push_subscriptions p where p.user_id = appointments.client_id)
+        returning id, client_id, date, time`,
+      [t, nowHM]
+    );
+    for (const a of day) {
+      sent += await sendToUser(a.clientId, {
         title: 'Hoje é dia de corte! 💈',
-        body: `Te esperamos hoje às ${a.time} na ${shopName}.`,
+        body: `Te esperamos hoje às ${a.time} na ${shop}.`,
         url: '/',
         tag: `day-${a.id}`,
       });
     }
   }
-}
-
-export function startScheduler() {
-  const tick = () => runReminders().catch((e) => console.error('[push] agendador:', e));
-  setTimeout(tick, 3000);
-  setInterval(tick, 60 * 1000);
+  return { sent };
 }

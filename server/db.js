@@ -1,63 +1,71 @@
-// Banco de dados local em arquivo JSON.
-// Toda a leitura/escrita passa por este módulo, para que depois seja simples
-// trocar pela implementação Supabase (ver supabase/schema.sql).
-import fs from 'node:fs';
-import path from 'node:path';
+// Conexão com o Postgres do Supabase (connection string em DATABASE_URL).
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
+// Toda a lógica de datas usa o fuso de Brasília (a Vercel roda em UTC).
+process.env.TZ = process.env.APP_TZ || 'America/Sao_Paulo';
 
-const EMPTY = () => ({
-  settings: {
-    shopName: 'Barbearia Mesquita',
-    reminderEveHour: 19, // aviso no dia anterior (hora)
-    reminderDayHour: 8, // aviso no dia do corte (hora)
-  },
-  users: [], // {id, name, email, phone, role: admin|collaborator|client, passwordHash, active, createdAt}
-  plans: [], // {id, name, price, description, active}
-  services: [], // {id, name, price, duration, active}
-  products: [], // {id, name, price, stock, active}
-  subscriptions: [], // {id, clientId, planId, price, weekday, time, barberId, startDate, endDate, status}
-  appointments: [], // {id, clientId, subscriptionId, date, time, weekKey, serviceId, barberId, status, products:[{productId,qty,price}], notes, notified:{eve,day}}
-  payments: [], // {id, clientId, subscriptionId, month, amount, status: pending|paid, paidAt, method}
-  sessions: [], // {token, userId, createdAt}
-  pushSubscriptions: [], // {id, userId, endpoint, keys, createdAt}
-});
+// date -> 'YYYY-MM-DD' (string), numeric -> number, bigint -> number
+pg.types.setTypeParser(1082, (v) => v);
+pg.types.setTypeParser(1700, (v) => (v === null ? null : parseFloat(v)));
+pg.types.setTypeParser(20, (v) => (v === null ? null : parseInt(v, 10)));
 
-let db = null;
-
-export function load() {
-  if (db) return db;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    db = { ...EMPTY(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) };
-  } else {
-    db = EMPTY();
+let pool;
+function getPool() {
+  if (!pool) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error('DATABASE_URL não configurada (veja .env.example).');
+    const local = /localhost|127\.0\.0\.1/.test(connectionString);
+    pool = new pg.Pool({
+      connectionString,
+      ssl: local ? false : { rejectUnauthorized: false },
+      max: Number(process.env.DB_POOL_MAX || 3),
+      idleTimeoutMillis: 10000,
+    });
+    pool.on('error', (e) => console.error('[db]', e.message));
   }
-  return db;
+  return pool;
 }
 
-let saveTimer = null;
-export function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 50);
+const camel = (s) => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+const camelRow = (r) => {
+  const o = {};
+  for (const k in r) o[camel(k)] = r[k];
+  return o;
+};
+
+/** Executa SQL e devolve as linhas com chaves em camelCase. */
+export async function q(sql, params = [], client) {
+  const res = await (client || getPool()).query(sql, params);
+  return res.rows.map(camelRow);
 }
-export function flush() {
-  if (!db) return;
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
-  fs.renameSync(tmp, DB_FILE);
-}
-export function reset() {
-  db = EMPTY();
-  flush();
-  return db;
+export async function one(sql, params = [], client) {
+  return (await q(sql, params, client))[0] || null;
 }
 
-export const id = () => crypto.randomUUID();
+/** Transação: fn recebe o client. */
+export async function tx(fn) {
+  const client = await getPool().connect();
+  try {
+    await client.query('begin');
+    const r = await fn(client);
+    await client.query('commit');
+    return r;
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+export async function rawQuery(sql) {
+  return getPool().query(sql);
+}
+export async function closeDb() {
+  if (pool) await pool.end();
+  pool = null;
+}
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');

@@ -1,59 +1,65 @@
-// Dados de demonstração. Executa automaticamente se o banco estiver vazio.
-// Para recriar do zero:  npm run seed
-import { pathToFileURL } from 'node:url';
-import { load, reset, flush, id, hashPassword } from './db.js';
-import { today, currentMonth, shiftMonth, ensureAppointments, ensurePayments } from './logic.js';
+// Dados iniciais. Usado por server/setup.js.
+import { q, one, hashPassword } from './db.js';
+import { today, currentMonth, shiftMonth, ensureAppointments, ensurePayments, monthFirst, monthLast } from './logic.js';
 
-// Credenciais de demonstração (somente ambiente local)
+// Credenciais de demonstração — troque as senhas depois do primeiro acesso.
 export const DEMO = {
   admin: { email: 'admin@mesquita.com', password: 'admin123' },
   collaborator: { email: 'joao@mesquita.com', password: 'barbeiro123' },
   client: { email: 'carlos@email.com', password: '1234' },
 };
 
-export function seed() {
-  const db = reset();
-  const now = new Date().toISOString();
+const user = (name, email, phone, role, password) =>
+  one(
+    'insert into users (name, email, phone, role, password_hash) values ($1, $2, $3, $4, $5) returning id',
+    [name, email, phone, role, hashPassword(password)]
+  ).then((r) => r.id);
+
+async function insertMany(table, cols, rows) {
+  const out = [];
+  for (const r of rows) {
+    out.push(await one(
+      `insert into ${table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`,
+      cols.map((c) => r[c])
+    ));
+  }
+  return out;
+}
+
+export async function seedAdminOnly() {
+  await user('Mesquita (Admin)', DEMO.admin.email, '', 'admin', DEMO.admin.password);
+  console.log(`Administrador criado: ${DEMO.admin.email}`);
+}
+
+export async function seedDemo() {
   let r = 7;
-  const rand = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
+  const rand = () => (r = (r * 9301 + 49297) % 233280) / 233280;
 
-  const user = (name, email, phone, role, password) => {
-    const u = { id: id(), name, email, phone, role, passwordHash: hashPassword(password), active: true, createdAt: now };
-    db.users.push(u);
-    return u;
-  };
+  await user('Mesquita (Admin)', DEMO.admin.email, '(31) 99999-0000', 'admin', DEMO.admin.password);
+  const joao = await user('João Barbeiro', DEMO.collaborator.email, '(31) 98888-1111', 'collaborator', DEMO.collaborator.password);
+  const pedro = await user('Pedro Navalha', 'pedro@mesquita.com', '(31) 98888-2222', 'collaborator', 'barbeiro123');
 
-  user('Mesquita (Admin)', DEMO.admin.email, '(31) 99999-0000', 'admin', DEMO.admin.password);
-  const joao = user('João Barbeiro', DEMO.collaborator.email, '(31) 98888-1111', 'collaborator', DEMO.collaborator.password);
-  const pedro = user('Pedro Navalha', 'pedro@mesquita.com', '(31) 98888-2222', 'collaborator', 'barbeiro123');
-
-  const plans = [
-    { id: id(), name: 'Plano Corte', price: 99.9, description: '1 corte por semana', active: true },
-    { id: id(), name: 'Corte + Barba', price: 149.9, description: '1 corte + barba por semana', active: true },
-    { id: id(), name: 'Premium', price: 199.9, description: 'Corte, barba e sobrancelha toda semana', active: true },
-  ];
-  db.plans.push(...plans);
-
-  const services = [
+  const plans = await insertMany('plans', ['name', 'price', 'description'], [
+    { name: 'Plano Corte', price: 99.9, description: '1 corte por semana' },
+    { name: 'Corte + Barba', price: 149.9, description: '1 corte + barba por semana' },
+    { name: 'Premium', price: 199.9, description: 'Corte, barba e sobrancelha toda semana' },
+  ]);
+  const services = await insertMany('services', ['name', 'price', 'duration'], [
     { name: 'Corte social', price: 40, duration: 30 },
     { name: 'Corte degradê', price: 45, duration: 40 },
     { name: 'Barba', price: 35, duration: 30 },
     { name: 'Corte + Barba', price: 70, duration: 60 },
     { name: 'Sobrancelha', price: 15, duration: 10 },
     { name: 'Pigmentação', price: 30, duration: 20 },
-  ].map((s) => ({ id: id(), active: true, ...s }));
-  db.services.push(...services);
+  ]);
+  const products = await insertMany('products', ['name', 'price', 'stock'], [
+    { name: 'Pomada modeladora', price: 45, stock: 20 },
+    { name: 'Óleo para barba', price: 39, stock: 15 },
+    { name: 'Shampoo anticaspa', price: 35, stock: 12 },
+    { name: 'Balm pós-barba', price: 42, stock: 10 },
+  ]);
 
-  db.products.push(
-    ...[
-      { name: 'Pomada modeladora', price: 45, stock: 20 },
-      { name: 'Óleo para barba', price: 39, stock: 15 },
-      { name: 'Shampoo anticaspa', price: 35, stock: 12 },
-      { name: 'Balm pós-barba', price: 42, stock: 10 },
-    ].map((p) => ({ id: id(), active: true, ...p }))
-  );
-
-  const start = `${shiftMonth(currentMonth(), -2)}-01`;
+  const start = monthFirst(shiftMonth(currentMonth(), -2));
   const clients = [
     ['Carlos Andrade', DEMO.client.email, '(31) 97777-0001', 0, 1, '09:00', joao, 0],
     ['Rafael Souza', 'rafael@email.com', '(31) 97777-0002', 1, 2, '10:30', joao, 3],
@@ -65,46 +71,33 @@ export function seed() {
     ['Thiago Alves', 'thiago@email.com', '(31) 97777-0008', 0, 5, '19:00', pedro, 0],
   ];
   for (const [name, email, phone, planIdx, weekday, time, barber, svc] of clients) {
-    const c = user(name, email, phone, 'client', '1234');
-    db.subscriptions.push({
-      id: id(), clientId: c.id, planId: plans[planIdx].id, price: plans[planIdx].price, weekday, time,
-      barberId: barber.id, defaultServiceId: services[svc].id, startDate: start, endDate: null, status: 'active',
-    });
+    const id = await user(name, email, phone, 'client', '1234');
+    await q(
+      `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [id, plans[planIdx].id, plans[planIdx].price, weekday, time, barber, services[svc].id, start]
+    );
   }
 
   const t = today();
-  for (let i = -2; i <= 0; i++) {
-    const m = shiftMonth(currentMonth(), i);
-    ensureAppointments(m);
-    ensurePayments(m);
-  }
-  ensureAppointments(shiftMonth(currentMonth(), 1));
-  for (const a of db.appointments) {
-    if (a.date >= t) continue;
-    a.status = rand() < 0.88 ? 'done' : 'missed';
-    if (a.status === 'done' && rand() < 0.2) {
-      const p = db.products[Math.floor(rand() * db.products.length)];
-      a.products = [{ productId: p.id, name: p.name, qty: 1, price: p.price }];
+  await ensureAppointments(start, monthLast(shiftMonth(currentMonth(), 1)));
+  for (let i = -2; i <= 0; i++) await ensurePayments(shiftMonth(currentMonth(), i));
+
+  const past = await q(`select id from appointments where date < $1 order by date, time`, [t]);
+  for (const a of past) {
+    const done = rand() < 0.88;
+    await q(`update appointments set status = $2, completed_at = case when $3 then now() end where id = $1`, [a.id, done ? 'done' : 'missed', done]);
+    if (done && rand() < 0.2) {
+      const p = products[Math.floor(rand() * products.length)];
+      await q('insert into appointment_products (appointment_id, product_id, name, qty, price) values ($1, $2, $3, 1, $4)', [a.id, p.id, p.name, p.price]);
     }
   }
-  for (const p of db.payments) {
-    const isCurrent = p.month === currentMonth();
-    if (!isCurrent || rand() < 0.7) {
-      p.status = 'paid';
-      p.paidAt = `${p.month}-05T12:00:00.000Z`;
-      p.method = rand() < 0.7 ? 'pix' : 'cartão';
+  const pays = await q('select id, month from payments');
+  for (const p of pays) {
+    if (p.month !== currentMonth() || rand() < 0.7) {
+      await q(`update payments set status = 'paid', paid_at = $2, method = $3 where id = $1`,
+        [p.id, `${p.month}-05T12:00:00-03:00`, rand() < 0.7 ? 'pix' : 'cartão']);
     }
   }
-  flush();
-  console.log('Banco de demonstração criado.');
-}
-
-export function seedIfEmpty() {
-  const db = load();
-  if (!db.users.length) seed();
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv.includes('--reset')) seed();
-  else seedIfEmpty();
+  console.log('Dados de demonstração criados ✔');
 }

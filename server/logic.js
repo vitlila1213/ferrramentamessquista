@@ -1,7 +1,7 @@
 // Regras de negócio da assinatura: 1 corte por semana (segunda a domingo).
-import { load, save, id } from './db.js';
+import { q, one } from './db.js';
 
-// ---------- datas (sempre em horário local, formato YYYY-MM-DD) ----------
+// ---------- datas (horário local de Brasília, formato YYYY-MM-DD) ----------
 export const pad = (n) => String(n).padStart(2, '0');
 export const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const parseISO = (s) => {
@@ -19,138 +19,87 @@ export const weekday = (s) => parseISO(s).getDay(); // 0=dom ... 6=sáb
 /** Segunda-feira da semana da data (chave da semana). */
 export const weekKey = (s) => {
   const wd = weekday(s);
-  const diff = wd === 0 ? -6 : 1 - wd;
-  return addDays(s, diff);
+  return addDays(s, wd === 0 ? -6 : 1 - wd);
 };
 export const daysInMonth = (month) => {
   const [y, m] = month.split('-').map(Number);
   return new Date(y, m, 0).getDate();
 };
-export const monthDates = (month) =>
-  Array.from({ length: daysInMonth(month) }, (_, i) => `${month}-${pad(i + 1)}`);
+export const monthFirst = (m) => `${m}-01`;
+export const monthLast = (m) => `${m}-${pad(daysInMonth(m))}`;
 export const shiftMonth = (month, n) => {
   const [y, m] = month.split('-').map(Number);
   const d = new Date(y, m - 1 + n, 1);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 };
-/** Data da semana `wk` (segunda) que cai no dia da semana `wd`. */
-export const dateInWeek = (wk, wd) => addDays(wk, wd === 0 ? 6 : wd - 1);
 
-// ---------- assinatura ----------
-// Assinatura cancelada recebe endDate (data do cancelamento); pausada não gera cortes nem cobranças.
-const subActiveOn = (sub, date) =>
-  sub.status !== 'paused' && sub.startDate <= date && (!sub.endDate || sub.endDate >= date);
+export const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
-const subActiveInMonth = (sub, month) => {
-  const first = `${month}-01`;
-  const last = `${month}-${pad(daysInMonth(month))}`;
-  return sub.status !== 'paused' && sub.startDate <= last && (!sub.endDate || sub.endDate >= first);
-};
+export const httpError = (status, message) => Object.assign(new Error(message), { status });
 
-/** Garante que existe 1 agendamento por semana do mês para cada assinatura ativa. */
-export function ensureAppointments(month) {
-  const db = load();
-  let changed = false;
-  for (const sub of db.subscriptions) {
-    if (sub.status === 'paused') continue;
-    for (const date of monthDates(month)) {
-      if (weekday(date) !== Number(sub.weekday)) continue;
-      if (!subActiveOn(sub, date)) continue;
-      const wk = weekKey(date);
-      const exists = db.appointments.some((a) => a.subscriptionId === sub.id && a.weekKey === wk);
-      if (exists) continue;
-      db.appointments.push({
-        id: id(),
-        clientId: sub.clientId,
-        subscriptionId: sub.id,
-        date,
-        time: sub.time,
-        weekKey: wk,
-        serviceId: sub.defaultServiceId || null,
-        barberId: sub.barberId || null,
-        status: 'scheduled',
-        products: [],
-        notes: '',
-        notified: {},
-      });
-      changed = true;
-    }
-  }
-  if (changed) save();
-}
-
-export function ensureRange(from, to) {
-  let m = from.slice(0, 7);
-  const end = to.slice(0, 7);
-  let guard = 0;
-  while (m <= end && guard++ < 24) {
-    ensureAppointments(m);
-    ensurePayments(m);
-    m = shiftMonth(m, 1);
-  }
-}
-
-/** Cria a cobrança mensal (pendente) de cada assinatura ativa no mês. */
-export function ensurePayments(month) {
-  const db = load();
-  if (month > currentMonth()) return; // não gera cobranças futuras
-  let changed = false;
-  for (const sub of db.subscriptions) {
-    if (!subActiveInMonth(sub, month)) continue;
-    if (db.payments.some((p) => p.subscriptionId === sub.id && p.month === month)) continue;
-    db.payments.push({
-      id: id(),
-      clientId: sub.clientId,
-      subscriptionId: sub.id,
-      month,
-      amount: Number(sub.price),
-      status: 'pending',
-      paidAt: null,
-      method: null,
-    });
-    changed = true;
-  }
-  if (changed) save();
-}
-
-/** Valida e aplica a realocação: a nova data precisa estar na MESMA semana. */
-export function relocate(appt, newDate, newTime) {
-  const db = load();
-  const wk = weekKey(newDate);
-  if (wk !== appt.weekKey) {
-    const err = new Error(
-      'A nova data precisa estar na mesma semana (segunda a domingo). O cliente deve cortar 1 vez em cada semana.'
-    );
-    err.status = 400;
-    throw err;
-  }
-  const clash = db.appointments.some(
-    (a) => a.id !== appt.id && a.subscriptionId === appt.subscriptionId && a.weekKey === wk
+// ---------- geração automática ----------
+/** Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo. */
+export async function ensureAppointments(from, to, client) {
+  await q(
+    `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
+     select s.client_id, s.id, d::date, s.time, date_trunc('week', d)::date, s.default_service_id, s.barber_id
+       from subscriptions s
+       cross join generate_series($1::date, $2::date, interval '1 day') d
+      where s.status <> 'paused'
+        and extract(dow from d) = s.weekday
+        and d::date >= s.start_date
+        and (s.end_date is null or d::date <= s.end_date)
+     on conflict (subscription_id, week_key) do nothing`,
+    [from, to],
+    client
   );
-  if (clash) {
-    const err = new Error('Este cliente já possui um corte nesta semana.');
-    err.status = 400;
-    throw err;
-  }
-  appt.date = newDate;
-  if (newTime) appt.time = newTime;
-  appt.notified = {};
 }
 
-/** Ao trocar o dia fixo do cliente, move os cortes futuros ainda não realizados. */
-export function applyWeekdayChange(sub) {
-  const db = load();
-  const t = today();
-  for (const a of db.appointments) {
-    if (a.subscriptionId !== sub.id || a.status !== 'scheduled' || a.date < t) continue;
-    const nd = dateInWeek(a.weekKey, Number(sub.weekday));
-    if (nd >= t) {
-      a.date = nd;
-      a.time = sub.time;
-      a.notified = {};
-    }
+/** Cria a cobrança mensal (pendente) de cada assinatura ativa no(s) mês(es). Uma única consulta. */
+export async function ensurePayments(months, client) {
+  const list = (Array.isArray(months) ? months : [months]).filter((m) => m <= currentMonth()); // nada futuro
+  if (!list.length) return;
+  await q(
+    `insert into payments (client_id, subscription_id, month, amount)
+     select s.client_id, s.id, m, s.price
+       from subscriptions s
+       cross join unnest($1::text[]) m
+      where s.status <> 'paused'
+        and s.start_date <= ((m || '-01')::date + interval '1 month' - interval '1 day')::date
+        and (s.end_date is null or s.end_date >= (m || '-01')::date)
+     on conflict (subscription_id, month) do nothing`,
+    [list],
+    client
+  );
+}
+
+export async function ensureMonth(month) {
+  await Promise.all([ensureAppointments(monthFirst(month), monthLast(month)), ensurePayments(month)]);
+}
+
+export async function ensureRange(from, to) {
+  const months = [];
+  for (let m = from.slice(0, 7), i = 0; m <= to.slice(0, 7) && i < 24; i++, m = shiftMonth(m, 1)) months.push(m);
+  await Promise.all([ensureAppointments(from, to), ensurePayments(months)]);
+}
+
+// ---------- realocação ----------
+export function checkRelocation(appt, newDate) {
+  if (weekKey(newDate) !== appt.weekKey) {
+    throw httpError(400, 'A nova data precisa estar na mesma semana (segunda a domingo). O cliente deve cortar 1 vez em cada semana.');
   }
-  save();
+}
+
+/** Ao trocar o dia fixo / horário, move os cortes futuros ainda não realizados (na mesma semana). */
+export async function applyWeekdayChange(sub, client) {
+  const offset = (Number(sub.weekday) + 6) % 7; // segunda=0 ... domingo=6
+  await q(
+    `update appointments
+        set date = week_key + $2::int, time = $3, notified_eve = null, notified_day = null
+      where subscription_id = $1 and status = 'scheduled' and date >= $4::date and week_key + $2::int >= $4::date`,
+    [sub.id, offset, sub.time, today()],
+    client
+  );
 }
 
 // ---------- visões ----------
@@ -160,134 +109,129 @@ export function publicUser(u) {
   return rest;
 }
 
-export function clientView(client) {
-  const db = load();
-  const sub = db.subscriptions.find((s) => s.clientId === client.id && s.status !== 'canceled')
-    || db.subscriptions.filter((s) => s.clientId === client.id).at(-1);
-  const plan = sub && db.plans.find((p) => p.id === sub.planId);
-  const barber = sub && db.users.find((u) => u.id === sub.barberId);
-  const t = today();
-  const next = db.appointments
-    .filter((a) => a.clientId === client.id && a.status === 'scheduled' && a.date >= t)
-    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
-  return {
-    ...publicUser(client),
-    subscription: sub ? { ...sub, planName: plan?.name || '', barberName: barber?.name || '' } : null,
-    nextAppointment: next || null,
-    pushEnabled: db.pushSubscriptions.some((p) => p.userId === client.id),
-  };
+const CLIENT_SQL = `
+  select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at,
+         exists (select 1 from push_subscriptions ps where ps.user_id = u.id) as push_enabled,
+         (select row_to_json(x) from (
+            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId",
+                   s.default_service_id as "defaultServiceId", s.start_date as "startDate", s.end_date as "endDate",
+                   s.status, coalesce(p.name, '') as "planName", coalesce(b.name, '') as "barberName"
+              from subscriptions s
+              left join plans p on p.id = s.plan_id
+              left join users b on b.id = s.barber_id
+             where s.client_id = u.id
+             order by (s.status <> 'canceled') desc, s.start_date desc
+             limit 1) x) as subscription,
+         (select row_to_json(y) from (
+            select a.id, a.date, a.time, a.status from appointments a
+             where a.client_id = u.id and a.status = 'scheduled' and a.date >= $1::date
+             order by a.date, a.time limit 1) y) as next_appointment
+    from users u
+   where u.role = 'client'`;
+
+export async function listClients() {
+  return q(`${CLIENT_SQL} order by u.name`, [today()]);
+}
+export async function getClient(id) {
+  return one(`${CLIENT_SQL} and u.id = $2`, [today(), id]);
 }
 
-export function decorateAppointment(a) {
-  const db = load();
-  const client = db.users.find((u) => u.id === a.clientId);
-  const service = db.services.find((s) => s.id === a.serviceId);
-  const barber = db.users.find((u) => u.id === a.barberId);
-  const productsTotal = (a.products || []).reduce((s, p) => s + p.qty * p.price, 0);
-  return {
-    ...a,
-    clientName: client?.name || '—',
-    clientPhone: client?.phone || '',
-    serviceName: service?.name || '',
-    barberName: barber?.name || '',
-    productsTotal,
-  };
+export async function getAppointment(id) {
+  return one('select * from appointment_view where id = $1', [id]);
 }
 
 /** Mês completo de um cliente, agrupado por semana. */
-export function clientMonth(clientId, month) {
-  ensureAppointments(month);
-  ensurePayments(month);
-  const db = load();
+export async function clientMonth(clientId, month) {
+  await ensureMonth(month);
+  const first = monthFirst(month);
+  const last = monthLast(month);
+  const startWk = weekKey(first);
+  const appts = await q(
+    `select * from appointment_view where client_id = $1 and week_key between $2::date and $3::date`,
+    [clientId, startWk, last]
+  );
   const t = today();
-  const first = `${month}-01`;
-  const last = `${month}-${pad(daysInMonth(month))}`;
-  // semanas que tocam o mês
   const weeks = [];
-  for (let wk = weekKey(first); wk <= last; wk = addDays(wk, 7)) {
-    const appt = db.appointments.find(
-      (a) => a.clientId === clientId && a.weekKey === wk
-    );
-    weeks.push({
-      weekKey: wk,
-      weekEnd: addDays(wk, 6),
-      appointment: appt ? decorateAppointment(appt) : null,
-      isCurrent: weekKey(t) === wk,
-    });
+  for (let wk = startWk; wk <= last; wk = addDays(wk, 7)) {
+    const appointment = appts.find((a) => a.weekKey === wk) || null;
+    // a semana aparece no mês em que o corte cai (semanas na virada do mês)
+    if (appointment ? !appointment.date.startsWith(month) : !wk.startsWith(month)) continue;
+    weeks.push({ weekKey: wk, weekEnd: addDays(wk, 6), appointment, isCurrent: weekKey(t) === wk });
   }
-  const payment = db.payments.find((p) => p.clientId === clientId && p.month === month) || null;
-  // mostra só as semanas cujo corte cai neste mês (semanas na virada aparecem no mês do corte)
-  const inMonth = weeks.filter((w) => (w.appointment ? w.appointment.date.startsWith(month) : w.weekKey.startsWith(month)));
-  return { month, weeks: inMonth, payment };
+  const payment = await one('select * from payments where client_id = $1 and month = $2', [clientId, month]);
+  return { month, weeks, payment };
 }
 
 /** Relatório completo por cliente para o mês. */
-export function monthReport(month) {
-  ensureAppointments(month);
-  ensurePayments(month);
-  const db = load();
+export async function monthReport(month) {
+  await ensureMonth(month);
+  const first = monthFirst(month);
+  const last = monthLast(month);
   const t = today();
-  const clients = db.users.filter((u) => u.role === 'client');
-  const rows = [];
-  for (const c of clients) {
-    const subs = db.subscriptions.filter((s) => s.clientId === c.id && subActiveInMonth(s, month));
-    if (!subs.length) continue;
-    const sub = subs.at(-1);
-    const plan = db.plans.find((p) => p.id === sub.planId);
-    const appts = db.appointments.filter((a) => a.clientId === c.id && a.date.startsWith(month));
-    const done = appts.filter((a) => a.status === 'done');
-    const missed = appts.filter((a) => a.status === 'missed' || (a.status === 'scheduled' && a.date < t));
-    const upcoming = appts.filter((a) => a.status === 'scheduled' && a.date >= t);
-    const pay = db.payments.find((p) => p.clientId === c.id && p.month === month);
-    const productsTotal = appts.reduce(
-      (s, a) => s + (a.products || []).reduce((x, p) => x + p.qty * p.price, 0),
-      0
-    );
+  const [subs, appts, pays, services] = await Promise.all([
+    q(
+      `select distinct on (s.client_id) s.*, u.name, u.phone, coalesce(p.name, '') as plan_name
+         from subscriptions s join users u on u.id = s.client_id left join plans p on p.id = s.plan_id
+        where s.status <> 'paused' and s.start_date <= $2::date and (s.end_date is null or s.end_date >= $1::date)
+        order by s.client_id, s.start_date desc`,
+      [first, last]
+    ),
+    q('select * from appointment_view where date between $1::date and $2::date', [first, last]),
+    q('select * from payments where month = $1', [month]),
+    q('select id, name from services'),
+  ]);
+
+  const rows = subs.map((sub) => {
+    const mine = appts.filter((a) => a.clientId === sub.clientId);
+    const done = mine.filter((a) => a.status === 'done');
+    const missed = mine.filter((a) => a.status === 'missed' || (a.status === 'scheduled' && a.date < t));
+    const upcoming = mine.filter((a) => a.status === 'scheduled' && a.date >= t);
+    const pay = pays.find((p) => p.clientId === sub.clientId);
     const servicesUsed = {};
     for (const a of done) {
-      const sv = db.services.find((s) => s.id === a.serviceId);
-      const n = sv?.name || 'Sem serviço';
+      const n = services.find((s) => s.id === a.serviceId)?.name || 'Sem serviço';
       servicesUsed[n] = (servicesUsed[n] || 0) + 1;
     }
-    const doneAndDue = done.length + missed.length;
-    rows.push({
-      clientId: c.id,
-      name: c.name,
-      phone: c.phone,
-      planName: plan?.name || '',
+    const due = done.length + missed.length;
+    return {
+      clientId: sub.clientId,
+      name: sub.name,
+      phone: sub.phone,
+      planName: sub.planName,
       price: Number(sub.price),
       weekdayName: WEEKDAYS[sub.weekday],
       time: sub.time,
       status: sub.status,
-      weeks: appts.length,
+      weeks: mine.length,
       done: done.length,
       missed: missed.length,
       upcoming: upcoming.length,
-      attendance: doneAndDue ? Math.round((done.length / doneAndDue) * 100) : null,
+      attendance: due ? Math.round((done.length / due) * 100) : null,
       datesDone: done.map((a) => a.date).sort(),
       servicesUsed,
-      productsTotal,
+      productsTotal: mine.reduce((s, a) => s + Number(a.productsTotal || 0), 0),
       paymentStatus: pay?.status || 'none',
       paymentId: pay?.id || null,
       paidAt: pay?.paidAt || null,
-      paid: pay?.status === 'paid' ? pay.amount : 0,
-    });
-  }
+      paid: pay?.status === 'paid' ? Number(pay.amount) : 0,
+    };
+  });
   rows.sort((a, b) => a.name.localeCompare(b.name));
+
+  const r2 = (v) => Math.round(v * 100) / 100;
   const totals = rows.reduce(
-    (t2, r) => ({
-      clients: t2.clients + 1,
-      expected: t2.expected + r.price,
-      paid: t2.paid + r.paid,
-      done: t2.done + r.done,
-      missed: t2.missed + r.missed,
-      upcoming: t2.upcoming + r.upcoming,
-      weeks: t2.weeks + r.weeks,
-      productsTotal: t2.productsTotal + r.productsTotal,
+    (s, r) => ({
+      clients: s.clients + 1,
+      expected: s.expected + r.price,
+      paid: s.paid + r.paid,
+      done: s.done + r.done,
+      missed: s.missed + r.missed,
+      upcoming: s.upcoming + r.upcoming,
+      weeks: s.weeks + r.weeks,
+      productsTotal: s.productsTotal + r.productsTotal,
     }),
     { clients: 0, expected: 0, paid: 0, done: 0, missed: 0, upcoming: 0, weeks: 0, productsTotal: 0 }
   );
-  const r2 = (v) => Math.round(v * 100) / 100;
   totals.expected = r2(totals.expected);
   totals.paid = r2(totals.paid);
   totals.productsTotal = r2(totals.productsTotal);
@@ -297,52 +241,45 @@ export function monthReport(month) {
   return { month, rows, totals };
 }
 
-export function dashboard(month) {
-  const db = load();
-  const report = monthReport(month);
-  const history = [];
-  for (let i = 5; i >= 0; i--) {
-    const m = shiftMonth(month, -i);
-    ensurePayments(m);
-    const pays = db.payments.filter((p) => p.month === m);
-    history.push({
-      month: m,
-      paid: pays.filter((p) => p.status === 'paid').reduce((s, p) => s + p.amount, 0),
-      pending: pays.filter((p) => p.status !== 'paid').reduce((s, p) => s + p.amount, 0),
-    });
-  }
+export async function dashboard(month) {
   const t = today();
-  ensureAppointments(currentMonth());
-  const todayList = db.appointments
-    .filter((a) => a.date === t)
-    .sort((a, b) => a.time.localeCompare(b.time))
-    .map(decorateAppointment);
-  const activeSubs = db.subscriptions.filter((s) => s.status === 'active');
-  const byPlan = {};
-  for (const s of activeSubs) {
-    const p = db.plans.find((x) => x.id === s.planId);
-    const k = p?.name || 'Sem plano';
-    byPlan[k] = byPlan[k] || { name: k, count: 0, revenue: 0 };
-    byPlan[k].count++;
-    byPlan[k].revenue += Number(s.price);
-  }
-  // clientes sem corte na semana atual (já passou o dia e não foi)
-  const wk = weekKey(t);
-  const alerts = db.appointments
-    .filter((a) => a.weekKey <= wk && a.status === 'scheduled' && a.date < t)
-    .map(decorateAppointment)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 10);
+  const months = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
+  await Promise.all([ensurePayments(months), ensureAppointments(t, t)]);
+
+  const [report, hist, todayList, byPlan, active, alerts] = await Promise.all([
+    monthReport(month),
+    q(
+      `select month,
+              coalesce(sum(amount) filter (where status = 'paid'), 0) as paid,
+              coalesce(sum(amount) filter (where status <> 'paid'), 0) as pending
+         from payments where month = any($1) group by month`,
+      [months]
+    ),
+    q('select * from appointment_view where date = $1 order by time', [t]),
+    q(
+      `select coalesce(p.name, 'Sem plano') as name, count(*)::int as count, sum(s.price) as revenue
+         from subscriptions s left join plans p on p.id = s.plan_id
+        where s.status = 'active' group by 1 order by 2 desc`
+    ),
+    one(`select count(*)::int as n, coalesce(sum(price), 0) as mrr from subscriptions where status = 'active'`),
+    q(
+      `select * from appointment_view where status = 'scheduled' and date < $1::date
+        order by date desc limit 10`,
+      [t]
+    ),
+  ]);
+
   return {
     month,
     totals: report.totals,
-    activeSubscribers: activeSubs.length,
-    mrr: activeSubs.reduce((s, x) => s + Number(x.price), 0),
-    history,
+    activeSubscribers: active.n,
+    mrr: Number(active.mrr),
+    history: months.map((m) => {
+      const h = hist.find((x) => x.month === m);
+      return { month: m, paid: Number(h?.paid || 0), pending: Number(h?.pending || 0) };
+    }),
     today: todayList,
-    byPlan: Object.values(byPlan),
+    byPlan,
     alerts,
   };
 }
-
-export const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
