@@ -397,10 +397,16 @@ app.all('/api/cron/reminders', wrap(async (req, res) => {
   res.json(await runReminders());
 }));
 
-app.get('/api/health', wrap(async (req, res) => {
-  await one('select 1 as ok');
-  res.json({ ok: true, today: today() });
-}));
+// Diagnóstico sem expor segredos: diz só se as variáveis existem e o código do erro.
+app.get('/api/health', async (req, res) => {
+  const env = { DATABASE_URL: !!process.env.DATABASE_URL, CRON_SECRET: !!process.env.CRON_SECRET };
+  try {
+    await one('select 1 as ok');
+    res.json({ ok: true, today: today(), env });
+  } catch (e) {
+    res.status(500).json({ ok: false, env, error: e.code || e.message.replace(/postgres(ql)?:\/\/\S+/g, '[url]') });
+  }
+});
 
 // ---------- erros ----------
 app.use('/api', (req, res) => res.status(404).json({ error: 'Rota não encontrada.' }));
