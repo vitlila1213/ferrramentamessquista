@@ -14,13 +14,14 @@ const ICON = {
 };
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, checkCredentials, finishLogin } = useAuth();
   const [mode, setMode] = useState('login'); // login | help
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const stageRef = useRef(null);
   const cardRef = useRef(null);
   const contentRef = useRef(null);
   const ringRef = useRef(null);
@@ -45,7 +46,9 @@ export default function Login() {
   // primeira entrada
   useLayoutEffect(() => { enterFields(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // depois que o React trocou o formulário: o octógono volta a ser cartão
+  // depois que o React atualizou o conteúdo (outro formulário ou mensagem de erro):
+  // o octógono volta a ser cartão
+  const [flip, setFlip] = useState(0);
   useLayoutEffect(() => {
     const p = pending.current;
     const card = cardRef.current;
@@ -65,13 +68,30 @@ export default function Login() {
     contentRef.current.style.opacity = '';
     enterFields();
     back.finished.finally(() => { card.style.height = ''; switching.current = false; });
-  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [flip]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const ringPulse = (opts = {}) =>
+    ringRef.current.animate(
+      [{ opacity: 0.9, transform: 'scale(.5)' }, { opacity: 0, transform: 'scale(2.6)' }],
+      { duration: 700, easing: 'cubic-bezier(.2,.6,.3,1)', ...opts }
+    );
 
   const go = async (to) => {
     if (switching.current || to === mode) return;
     setError('');
     if (reduced) { setMode(to); return; }
     switching.current = true;
+    const p = await toOctagon();
+    // 4. anel de luz pulsa a partir do logo
+    await ringPulse().finished;
+    // 5. troca o formulário (o efeito acima completa a volta)
+    pending.current = p;
+    setMode(to);
+    setFlip((f) => f + 1);
+  };
+
+  /** Passos 1–3: o formulário se desfaz, o cartão vira octógono e os cantos viram o logo. */
+  const toOctagon = async () => {
     const card = cardRef.current;
     const content = contentRef.current;
     const before = card.offsetHeight;
@@ -104,33 +124,49 @@ export default function Login() {
     const f1 = fly(c1Ref.current, -4);
     const f2 = fly(c2Ref.current, 4, before - side);
     await turn.finished;
-
-    // 4. anel de luz pulsa a partir do logo
-    await ringRef.current.animate(
-      [{ opacity: 0.9, transform: 'scale(.5)' }, { opacity: 0, transform: 'scale(2.6)' }],
-      { duration: 700, easing: 'cubic-bezier(.2,.6,.3,1)' }
-    ).finished;
-
-    // 5. troca o formulário (o efeito acima completa a volta)
-    pending.current = { side, oct, turn, f1, f2 };
-    setMode(to);
+    return { side, oct, turn, f1, f2 };
   };
 
+  // Entrar: o cartão fecha em octógono, o anel pulsa enquanto confere a senha.
+  // Senha certa: o logo se expande e entra na ferramenta. Errada: volta a ser cartão com o aviso.
   const submit = async (e) => {
     e.preventDefault();
+    if (switching.current) return;
     setBusy(true);
     setError('');
-    try {
-      await login(email, password);
-    } catch (err) {
-      setError(err.message);
-      setBusy(false);
+    if (reduced) {
+      try { await login(email, password); } catch (err) { setError(err.message); setBusy(false); }
+      return;
     }
+    switching.current = true;
+    const request = checkCredentials(email, password).then((r) => ({ ok: true, r }), (err) => ({ ok: false, err }));
+    const p = await toOctagon();
+    const loop = ringPulse({ duration: 900, iterations: Infinity });
+    const [res] = await Promise.all([request, new Promise((ok) => setTimeout(ok, 700))]);
+    loop.cancel();
+
+    if (res.ok) {
+      // final: anel forte + o cartão se abre em luz e some
+      ringPulse({ duration: 650 });
+      const logo = { duration: 650, easing: EASE, fill: 'forwards', composite: 'add' };
+      c1Ref.current.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }], logo);
+      c2Ref.current.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }], logo);
+      await stageRef.current.animate(
+        [{ opacity: 1, transform: 'scale(1)', filter: 'blur(0)' }, { opacity: 0, transform: 'scale(1.12)', filter: 'blur(8px)' }],
+        { duration: 520, delay: 180, easing: EASE, fill: 'forwards' }
+      ).finished;
+      finishLogin(res.r);
+      return;
+    }
+    setError(res.err.message);
+    setBusy(false);
+    pending.current = p;
+    setFlip((f) => f + 1);
   };
 
   return (
     <div className="login">
-      <div className="login-stage">
+      <div className="login-stage" ref={stageRef}>
         <div className="login-corner c1" ref={c1Ref} />
         <div className="login-corner c2" ref={c2Ref} />
         <div className="login-wrap">

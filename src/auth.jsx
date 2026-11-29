@@ -21,12 +21,21 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('mesquita:logout', out);
   }, []);
 
-  const login = useCallback(async (email, password) => {
-    const r = await api('/auth/login', { method: 'POST', body: { email, password } });
+  // checkCredentials valida sem entrar ainda (a tela de login anima antes);
+  // finishLogin efetiva a sessão.
+  const checkCredentials = useCallback(
+    (email, password) => api('/auth/login', { method: 'POST', body: { email, password } }),
+    []
+  );
+  const finishLogin = useCallback((r) => {
     setToken(r.token);
     setUser(r.user);
-    return r.user;
   }, []);
+  const login = useCallback(async (email, password) => {
+    const r = await checkCredentials(email, password);
+    finishLogin(r);
+    return r.user;
+  }, [checkCredentials, finishLogin]);
 
   const logout = useCallback(async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
@@ -34,7 +43,7 @@ export function AuthProvider({ children }) {
     setUser(null);
   }, []);
 
-  return <AuthCtx.Provider value={{ user, ready, login, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, ready, login, logout, checkCredentials, finishLogin }}>{children}</AuthCtx.Provider>;
 }
 
 export const useAuth = () => useContext(AuthCtx);
