@@ -114,6 +114,23 @@ export function SubBadge({ status }) {
   return <span className="badge">Sem assinatura</span>;
 }
 
+/** Horários cheios: de meia em meia hora, das 06:00 às 22:00. */
+export const TIME_SLOTS = Array.from({ length: 33 }, (_, i) => {
+  const m = 6 * 60 + i * 30;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${m % 60 ? '30' : '00'}`;
+});
+
+export function TimeSelect({ value, onChange, required }) {
+  // mantém um horário antigo "picado" visível para não perder a informação
+  const options = value && !TIME_SLOTS.includes(value) ? [value, ...TIME_SLOTS] : TIME_SLOTS;
+  return (
+    <select className="input" value={value || ''} onChange={(e) => onChange(e.target.value)} required={required}>
+      {!value && <option value="">Selecione…</option>}
+      {options.map((t) => <option key={t} value={t}>{t}{TIME_SLOTS.includes(t) ? '' : ' (fora do padrão)'}</option>)}
+    </select>
+  );
+}
+
 export function Field({ label, children, full }) {
   return <div className={`field ${full ? 'full' : ''}`}><label>{label}</label>{children}</div>;
 }

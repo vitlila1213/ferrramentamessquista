@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, money, todayISO, WEEKDAYS } from '../api.js';
-import { Field, Modal, useToast } from '../ui.jsx';
+import { Field, Modal, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
 
 /** Cadastro / edição de cliente de assinatura. */
@@ -93,7 +93,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
               {WEEKDAYS.map((d, i) => <option key={i} value={i}>{d}</option>)}
             </select>
           </Field>
-          <Field label="Horário"><input className="input" type="time" value={f.time} onChange={set('time')} required /></Field>
+          <Field label="Horário"><TimeSelect value={f.time} onChange={(time) => setF({ ...f, time })} required /></Field>
           <Field label="Barbeiro preferido">
             <select className="input" value={f.barberId} onChange={set('barberId')}>
               <option value="">—</option>

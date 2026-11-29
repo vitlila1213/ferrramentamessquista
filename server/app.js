@@ -5,6 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
+  weekKey, addDays,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -15,7 +16,9 @@ app.use(express.json({ limit: '1mb' }));
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const isMonth = (m) => /^\d{4}-\d{2}$/.test(m || '');
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
-const isTime = (t) => /^\d{2}:\d{2}$/.test(t || '');
+// só horários cheios: de meia em meia hora (ex.: 09:00, 09:30)
+const isTime = (t) => /^([01]\d|2[0-3]):(00|30)$/.test(t || '');
+const SLOT_MSG = 'Escolha um horário cheio (de meia em meia hora).';
 const monthQ = (req) => (isMonth(req.query.month) ? req.query.month : currentMonth());
 const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 
@@ -158,7 +161,7 @@ async function validateSub(body) {
   if (!plan) throw fail(400, 'Escolha um plano de assinatura.');
   const wd = Number(body.weekday);
   if (!(wd >= 0 && wd <= 6)) throw fail(400, 'Escolha o dia da semana do corte.');
-  if (!isTime(body.time)) throw fail(400, 'Informe o horário (HH:MM).');
+  if (!isTime(body.time)) throw fail(400, SLOT_MSG);
   return plan;
 }
 const emptyToNull = (v) => (v === '' || v === undefined ? null : v);
@@ -221,7 +224,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     }
     if (b.price !== undefined && b.price !== '') next.price = Number(b.price);
     if (b.weekday !== undefined) next.weekday = Number(b.weekday);
-    if (b.time) { if (!isTime(b.time)) throw fail(400, 'Horário inválido.'); next.time = b.time; }
+    if (b.time && b.time !== sub.time) { if (!isTime(b.time)) throw fail(400, SLOT_MSG); next.time = b.time; }
     if (b.barberId !== undefined) next.barberId = emptyToNull(b.barberId);
     if (b.defaultServiceId !== undefined) next.defaultServiceId = emptyToNull(b.defaultServiceId);
     if (b.status && ['active', 'paused', 'canceled'].includes(b.status)) next.status = b.status;
@@ -267,7 +270,7 @@ app.put('/api/appointments/:id', STAFF, wrap(async (req, res) => {
   if (moved) {
     if (req.user.role !== 'admin') throw fail(403, 'Apenas o administrador pode realocar o dia do cliente.');
     if (date && !isDate(date)) throw fail(400, 'Data inválida.');
-    if (time && !isTime(time)) throw fail(400, 'Horário inválido.');
+    if (time && time !== a.time && !isTime(time)) throw fail(400, SLOT_MSG);
     checkRelocation(a, date || a.date);
   }
   await q(
@@ -350,6 +353,45 @@ app.post('/api/payments/:id', ADMIN, wrap(async (req, res) => {
 // ---------- dashboard e relatórios ----------
 app.get('/api/dashboard', ADMIN, wrap(async (req, res) => res.json(await dashboard(monthQ(req)))));
 app.get('/api/reports', ADMIN, wrap(async (req, res) => res.json(await monthReport(monthQ(req)))));
+
+// Relatório semanal (segunda a domingo): um corte por cliente na semana.
+app.get('/api/reports/week', ADMIN, wrap(async (req, res) => {
+  const from = weekKey(isDate(req.query.start) ? req.query.start : today());
+  const to = addDays(from, 6);
+  await ensureRange(from, to);
+  const t = today();
+  const rows = await q(
+    `select v.*, coalesce(p.name, '') as plan_name, s.price, s.status as subscription_status,
+            coalesce(pay.status, 'none') as payment_status, pay.id as payment_id
+       from appointment_view v
+       join subscriptions s on s.id = v.subscription_id
+       left join plans p on p.id = s.plan_id
+       left join payments pay on pay.subscription_id = s.id and pay.month = to_char(v.date, 'YYYY-MM')
+      where v.date between $1::date and $2::date
+      order by v.date, v.time, v.client_name`,
+    [from, to]
+  );
+  for (const r of rows) r.situation = r.status === 'scheduled' ? (r.date < t ? 'missed' : 'upcoming') : r.status;
+  const count = (s) => rows.filter((r) => r.situation === s).length;
+  const done = count('done');
+  const missed = count('missed');
+  const byDay = {};
+  for (const r of rows) byDay[r.date] = (byDay[r.date] || 0) + 1;
+  res.json({
+    from,
+    to,
+    rows,
+    byDay,
+    totals: {
+      total: rows.length,
+      done,
+      missed,
+      upcoming: count('upcoming'),
+      attendance: done + missed ? Math.round((done / (done + missed)) * 100) : null,
+      productsTotal: Math.round(rows.reduce((s, r) => s + Number(r.productsTotal || 0), 0) * 100) / 100,
+    },
+  });
+}));
 
 // ---------- área do cliente ----------
 app.get('/api/me/overview', auth('client'), wrap(async (req, res) => {

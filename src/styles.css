@@ -308,3 +308,5 @@ button.week:hover { border-color: var(--surface-3); background: var(--surface-3)
 }
 .grid-chart { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
 @media (max-width: 900px) { .grid-chart { grid-template-columns: 1fr; } }
+.print-only { display: none; }
+@media print { .print-only { display: block; } }

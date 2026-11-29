@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, dateLong, money, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { Avatar, ErrorBox, Icon, Loading, SubBadge, useLoad } from '../ui.jsx';
+import { ErrorBox, Icon, Loading, SubBadge, useLoad } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
 
 export default function Clients() {
@@ -50,10 +50,9 @@ export default function Clients() {
             {list.length === 0 && <div className="empty">Nenhum cliente encontrado.</div>}
             {list.map((c) => (
               <Link key={c.id} to={`/clientes/${c.id}`} className="list-item">
-                <Avatar name={c.name} />
                 <div className="grow">
                   <div className="row" style={{ gap: 8 }}>
-                    <span className="ellipsis" style={{ fontWeight: 600 }}>{c.name}</span>
+                    <span style={{ fontWeight: 600 }}>{c.name}</span>
                     {c.pushEnabled && <span className="gold" title="Notificações ativas"><Icon name="bell" size={14} /></span>}
                   </div>
                   <div className="tiny muted ellipsis">
@@ -65,7 +64,6 @@ export default function Clients() {
                   <span className="num small">{c.subscription ? money(c.subscription.price) : ''}</span>
                   <SubBadge status={c.subscription?.status} />
                 </div>
-                <Icon name="right" />
               </Link>
             ))}
           </div>

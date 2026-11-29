@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, currentMonth, dm, money, monthLabel } from '../api.js';
+import { api, addDays, currentMonth, dm, money, monthLabel, parseISO, todayISO, weekStart, WEEKDAYS } from '../api.js';
 import { ErrorBox, Icon, Loading, MonthPicker, PayBadge, useLoad, useToast } from '../ui.jsx';
 
 function toCSV(report) {
@@ -16,20 +16,164 @@ function toCSV(report) {
   return '﻿' + [head, ...rows].map((r) => r.map(esc).join(';')).join('\r\n');
 }
 
+const downloadCSV = (content, filename) => {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
 export default function Reports() {
+  const [mode, setMode] = useState(() => {
+    try { return localStorage.getItem('mesquita_report_mode') || 'month'; } catch { return 'month'; }
+  });
+  const choose = (m) => {
+    setMode(m);
+    try { localStorage.setItem('mesquita_report_mode', m); } catch { /* ignore */ }
+  };
+  return (
+    <div className="stack">
+      <div className="page-head" style={{ marginBottom: 0 }}>
+        <div>
+          <h1>Relatório de assinaturas</h1>
+          <div className="sub">{mode === 'week' ? 'Cortes da semana, cliente a cliente' : 'Frequência, valores e pagamentos de cada cliente'}</div>
+        </div>
+        <div className="tabs no-print" style={{ flex: '0 1 240px' }}>
+          <button className={mode === 'month' ? 'active' : ''} onClick={() => choose('month')}>Mensal</button>
+          <button className={mode === 'week' ? 'active' : ''} onClick={() => choose('week')}>Semanal</button>
+        </div>
+      </div>
+      {mode === 'week' ? <WeekReport /> : <MonthReport />}
+    </div>
+  );
+}
+
+// ---------------- semanal ----------------
+const SITUATION = {
+  done: { label: 'Realizado', cls: 'green' },
+  missed: { label: 'Faltou', cls: 'red' },
+  upcoming: { label: 'A realizar', cls: 'blue' },
+};
+
+function weekCSV(data) {
+  const head = ['Data', 'Dia', 'Horário', 'Cliente', 'Telefone', 'Plano', 'Situação', 'Serviço', 'Barbeiro', 'Produtos (R$)', 'Mensalidade'];
+  const rows = data.rows.map((r) => [
+    dm(r.date), WEEKDAYS[parseISO(r.date).getDay()], r.time, r.clientName, r.clientPhone, r.planName, SITUATION[r.situation].label,
+    r.serviceName, r.barberName, Number(r.productsTotal || 0).toFixed(2).replace('.', ','),
+    r.paymentStatus === 'paid' ? 'Pago' : r.paymentStatus === 'pending' ? 'Pendente' : '—',
+  ]);
+  const t = data.totals;
+  rows.push(['TOTAL', '', '', `${t.total} cortes`, '', '', `${t.done} realizados · ${t.missed} faltas · ${t.upcoming} a realizar`, '', '', t.productsTotal.toFixed(2).replace('.', ','), '']);
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  return '﻿' + [head, ...rows].map((r) => r.map(esc).join(';')).join('\r\n');
+}
+
+function WeekReport() {
+  const [start, setStart] = useState(weekStart(todayISO()));
+  const [filter, setFilter] = useState('all');
+  const { data, loading, error } = useLoad(() => api(`/reports/week?start=${start}`), [start]);
+  const end = addDays(start, 6);
+  const isCurrent = start === weekStart(todayISO());
+  const rows = (data?.rows || []).filter((r) => filter === 'all' || r.situation === filter);
+  const t = data?.totals;
+
+  return (
+    <>
+      <div className="row wrap between no-print">
+        <div className="monthpicker">
+          <button className="btn ghost icon sm" onClick={() => setStart(addDays(start, -7))} aria-label="Semana anterior"><Icon name="left" /></button>
+          <span>{dm(start)} a {dm(end)}</span>
+          <button className="btn ghost icon sm" onClick={() => setStart(addDays(start, 7))} aria-label="Próxima semana"><Icon name="right" /></button>
+        </div>
+        <div className="row wrap">
+          {!isCurrent && <button className="btn" onClick={() => setStart(weekStart(todayISO()))}>Semana atual</button>}
+          <button className="btn" onClick={() => downloadCSV(weekCSV(data), `relatorio-semana-${start}.csv`)} disabled={!data}><Icon name="download" />CSV</button>
+          <button className="btn" onClick={() => window.print()} disabled={!data}><Icon name="print" />Imprimir</button>
+        </div>
+      </div>
+      <h2 className="print-only">Semana de {dm(start)} a {dm(end)}</h2>
+
+      {error && <ErrorBox error={error} />}
+      {loading && !data && <Loading />}
+      {data && (
+        <>
+          <div className="grid grid-4">
+            <div className="card stat"><span className="label">Cortes na semana</span><span className="value">{t.total}</span><span className="hint">{t.upcoming} a realizar</span></div>
+            <div className="card stat"><span className="label">Realizados</span><span className="value green">{t.done}</span><span className="hint">produtos {money(t.productsTotal)}</span></div>
+            <div className="card stat"><span className="label">Faltas / sem baixa</span><span className="value red">{t.missed}</span><span className="hint">dias que já passaram</span></div>
+            <div className="card stat"><span className="label">Frequência</span><span className="value">{t.attendance ?? '—'}{t.attendance != null && '%'}</span><span className="hint">dos cortes já vencidos</span></div>
+          </div>
+
+          <div className="card">
+            <div className="daystrip" style={{ pointerEvents: 'none' }}>
+              {Array.from({ length: 7 }, (_, i) => addDays(start, i)).map((d) => (
+                <button key={d} className={d === todayISO() ? 'today' : ''} tabIndex={-1}>
+                  <small>{WEEKDAYS[parseISO(d).getDay()].slice(0, 3)}</small>
+                  <b>{parseISO(d).getDate()}</b>
+                  <span className="count">{data.byDay[d] || 0}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="tabs no-print" style={{ maxWidth: 480 }}>
+            {[['all', 'Todos'], ['done', 'Realizados'], ['missed', 'Faltas'], ['upcoming', 'A realizar']].map(([k, l]) => (
+              <button key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{l}</button>
+            ))}
+          </div>
+
+          <div className="card pad-0 table-wrap hide-mobile">
+            <table className="table">
+              <thead>
+                <tr><th>Dia</th><th>Cliente</th><th>Plano</th><th>Situação</th><th>Serviço</th><th>Barbeiro</th><th className="right">Produtos</th><th>Mensalidade</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id}>
+                    <td className="nowrap">{WEEKDAYS[parseISO(r.date).getDay()].slice(0, 3)} {dm(r.date)} · {r.time}</td>
+                    <td><Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 600 }}>{r.clientName}</Link><div className="tiny muted">{r.clientPhone}</div></td>
+                    <td>{r.planName}</td>
+                    <td><span className={`badge ${SITUATION[r.situation].cls}`}>{SITUATION[r.situation].label}</span></td>
+                    <td>{r.serviceName || '—'}</td>
+                    <td>{r.barberName || '—'}</td>
+                    <td className="right num nowrap">{Number(r.productsTotal) ? money(r.productsTotal) : '—'}</td>
+                    <td><PayBadge status={r.paymentStatus} /></td>
+                  </tr>
+                ))}
+                {rows.length === 0 && <tr><td colSpan={8} className="empty">Nenhum corte nesta semana.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="stack show-mobile" style={{ display: 'none', gap: 10 }}>
+            {rows.map((r) => (
+              <div key={r.id} className="card">
+                <div className="row between" style={{ marginBottom: 6 }}>
+                  <Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 700 }}>{r.clientName}</Link>
+                  <span className={`badge ${SITUATION[r.situation].cls}`}>{SITUATION[r.situation].label}</span>
+                </div>
+                <div className="small muted">{WEEKDAYS[parseISO(r.date).getDay()]}, {dm(r.date)} · {r.time} · {r.planName}</div>
+                <div className="small muted">{r.serviceName || 'Serviço a definir'}{r.barberName ? ` · ${r.barberName}` : ''}{Number(r.productsTotal) ? ` · produtos ${money(r.productsTotal)}` : ''}</div>
+              </div>
+            ))}
+            {rows.length === 0 && <div className="empty">Nenhum corte nesta semana.</div>}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+// ---------------- mensal ----------------
+function MonthReport() {
   const [month, setMonth] = useState(currentMonth());
   const toast = useToast();
   const { data, loading, error, reload } = useLoad(() => api(`/reports?month=${month}`), [month]);
   const [payFilter, setPayFilter] = useState('all');
 
-  const exportCSV = () => {
-    const blob = new Blob([toCSV(data)], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `relatorio-assinaturas-${month}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
+  const exportCSV = () => downloadCSV(toCSV(data), `relatorio-assinaturas-${month}.csv`);
 
   const togglePay = async (r) => {
     try {
@@ -43,24 +187,20 @@ export default function Reports() {
   const t = data?.totals;
 
   return (
-    <div className="stack">
-      <div className="page-head">
-        <div>
-          <h1>Relatório de assinaturas</h1>
-          <div className="sub">Frequência, valores e pagamentos de cada cliente</div>
-        </div>
-        <div className="row wrap no-print">
-          <MonthPicker value={month} onChange={setMonth} />
+    <>
+      <div className="row wrap between no-print">
+        <MonthPicker value={month} onChange={setMonth} />
+        <div className="row wrap">
           <button className="btn" onClick={exportCSV} disabled={!data}><Icon name="download" />CSV</button>
           <button className="btn" onClick={() => window.print()} disabled={!data}><Icon name="print" />Imprimir</button>
         </div>
       </div>
+      <h2 className="print-only">{monthLabel(month)}</h2>
 
       {error && <ErrorBox error={error} />}
       {loading && !data && <Loading />}
       {data && (
         <>
-          <h2 className="show-mobile" style={{ display: 'none' }}>{monthLabel(month)}</h2>
           <div className="grid grid-4">
             <div className="card stat"><span className="label">Faturamento previsto</span><span className="value">{money(t.expected)}</span><span className="hint">{t.clients} assinantes</span></div>
             <div className="card stat"><span className="label">Recebido</span><span className="value gold">{money(t.paid)}</span><span className="hint">pendente {money(t.pending)}</span></div>
@@ -143,6 +283,6 @@ export default function Reports() {
           </div>
         </>
       )}
-    </div>
+    </>
   );
 }

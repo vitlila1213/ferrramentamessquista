@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, addDays, dateLong, dm, money, todayISO, weekStart } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { Field, Icon, Modal, StatusBadge, useToast } from '../ui.jsx';
+import { Field, Icon, Modal, StatusBadge, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
 
 export default function AppointmentModal({ appt, onClose, onSaved }) {
@@ -93,7 +93,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
               <input className="input" type="date" value={date} min={wk} max={addDays(wk, 6)} onChange={(e) => setDate(e.target.value)} />
             </Field>
             <Field label="Horário">
-              <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+              <TimeSelect value={time} onChange={setTime} />
             </Field>
           </div>
           <p className="tiny muted" style={{ marginTop: 8 }}>O cliente precisa cortar 1 vez em cada semana — só é possível mover dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}.</p>
