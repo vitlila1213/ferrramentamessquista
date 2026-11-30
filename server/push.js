@@ -1,7 +1,7 @@
 // Web Push (VAPID) + lembretes de corte.
 import webpush from 'web-push';
 import { q, one } from './db.js';
-import { today, addDays, parseISO, WEEKDAYS, pad, ensureAppointments } from './logic.js';
+import { today, addDays, parseISO, WEEKDAYS, pad, ensureAppointments, dueList } from './logic.js';
 
 let keys = null;
 
@@ -97,6 +97,24 @@ export async function runReminders() {
         body: `Te esperamos hoje às ${a.time} na ${shop}.`,
         url: '/',
         tag: `day-${a.id}`,
+      });
+    }
+  }
+  // Renovação: avisa o cliente 3 dias antes e no dia do vencimento da mensalidade
+  if (hour >= (s?.reminderDayHour ?? 8)) {
+    const { upcoming } = await dueList(3);
+    for (const d of upcoming) {
+      if (d.daysLeft !== 3 && d.daysLeft !== 0) continue;
+      const fresh = await q(
+        'insert into notification_log (key) values ($1) on conflict do nothing returning key',
+        [`due${d.daysLeft}-${d.clientId}-${d.month}`]
+      );
+      if (!fresh.length) continue;
+      sent += await sendToUser(d.clientId, {
+        title: d.daysLeft === 0 ? 'Sua assinatura vence hoje 💈' : 'Sua assinatura vence em 3 dias ✂️',
+        body: `Renove o ${d.planName || 'seu plano'} na ${shop} (vencimento ${fmtDate(d.dueDate)}) e garanta seus cortes da semana.`,
+        url: '/',
+        tag: `due-${d.clientId}-${d.month}`,
       });
     }
   }

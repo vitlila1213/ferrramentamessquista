@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, addDays, dateLong, dm, money, todayISO, weekStart } from '../api.js';
+import { api, addDays, dateLong, dm, money, parseISO, todayISO, weekStart } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Field, Icon, Modal, StatusBadge, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
@@ -7,7 +7,7 @@ import { useCatalog } from './useCatalog.js';
 export default function AppointmentModal({ appt, onClose, onSaved }) {
   const { user } = useAuth();
   const toast = useToast();
-  const { services, products, barbers } = useCatalog();
+  const { services, products, barbers, closedWeekdays } = useCatalog();
   const isAdmin = user.role === 'admin';
   const wk = appt.weekKey || weekStart(appt.date);
 
@@ -25,7 +25,8 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const t = todayISO();
 
   const saveBase = async () => {
-    const body = { serviceId, barberId, notes };
+    const body = { serviceId, notes };
+    if (isAdmin) body.barberId = barberId;
     if (isAdmin) Object.assign(body, { date, time });
     return api(`/appointments/${appt.id}`, { method: 'PUT', body });
   };
@@ -90,7 +91,11 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
           <h3 style={{ marginBottom: 10 }}>Realocar dia</h3>
           <div className="form-grid">
             <Field label="Nova data (mesma semana)">
-              <input className="input" type="date" value={date} min={wk} max={addDays(wk, 6)} onChange={(e) => setDate(e.target.value)} />
+              <select className="input" value={date} onChange={(e) => setDate(e.target.value)}>
+                {Array.from({ length: 7 }, (_, i) => addDays(wk, i))
+                  .filter((d) => d === appt.date || !closedWeekdays.includes(parseISO(d).getDay()))
+                  .map((d) => <option key={d} value={d}>{dateLong(d)}</option>)}
+              </select>
             </Field>
             <Field label="Horário">
               <TimeSelect value={time} onChange={setTime} />
@@ -104,15 +109,17 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
         <Field label="Serviço">
           <select className="input" value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
             <option value="">Selecione…</option>
-            {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name} · {money(s.price)}</option>)}
+            {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}{isAdmin ? ` · ${money(s.price)}` : ''}</option>)}
           </select>
         </Field>
-        <Field label="Barbeiro">
-          <select className="input" value={barberId} onChange={(e) => setBarberId(e.target.value)}>
-            <option value="">—</option>
-            {barbers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
-        </Field>
+        {isAdmin && (
+          <Field label="Barbeiro">
+            <select className="input" value={barberId} onChange={(e) => setBarberId(e.target.value)}>
+              <option value="">—</option>
+              {barbers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>
+          </Field>
+        )}
       </div>
 
       <div className="col">
@@ -123,13 +130,13 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
         {items.map((it, i) => (
           <div key={i} className="row">
             <select className="input grow" value={it.productId} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, productId: e.target.value } : x)))}>
-              {products.filter((p) => p.active || p.id === it.productId).map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.price)}</option>)}
+              {products.filter((p) => p.active || p.id === it.productId).map((p) => <option key={p.id} value={p.id}>{p.name}{isAdmin ? ` · ${money(p.price)}` : ''}</option>)}
             </select>
             <input className="input" style={{ width: 72 }} type="number" min="1" value={it.qty} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(e.target.value)) } : x)))} />
             <button className="btn ghost icon" onClick={() => setItems(items.filter((_, j) => j !== i))} aria-label="Remover"><Icon name="x" /></button>
           </div>
         ))}
-        {items.length > 0 && <div className="small right">Total produtos: <b>{money(productsTotal)}</b></div>}
+        {isAdmin && items.length > 0 && <div className="small right">Total produtos: <b>{money(productsTotal)}</b></div>}
       </div>
 
       <Field label="Observações">

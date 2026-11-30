@@ -113,7 +113,7 @@ const CLIENT_SQL = `
   select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at,
          exists (select 1 from push_subscriptions ps where ps.user_id = u.id) as push_enabled,
          (select row_to_json(x) from (
-            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId",
+            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay",
                    s.default_service_id as "defaultServiceId", s.start_date as "startDate", s.end_date as "endDate",
                    s.status, coalesce(p.name, '') as "planName", coalesce(b.name, '') as "barberName"
               from subscriptions s
@@ -125,15 +125,91 @@ const CLIENT_SQL = `
          (select row_to_json(y) from (
             select a.id, a.date, a.time, a.status from appointments a
              where a.client_id = u.id and a.status = 'scheduled' and a.date >= $1::date
-             order by a.date, a.time limit 1) y) as next_appointment
+             order by a.date, a.time limit 1) y) as next_appointment,
+         (select p.status from payments p where p.client_id = u.id and p.month = $2
+           order by (p.status = 'pending') desc limit 1) as payment_status
     from users u
    where u.role = 'client'`;
 
 export async function listClients() {
-  return q(`${CLIENT_SQL} order by u.name`, [today()]);
+  return q(`${CLIENT_SQL} order by u.name`, [today(), currentMonth()]);
 }
 export async function getClient(id) {
-  return one(`${CLIENT_SQL} and u.id = $2`, [today(), id]);
+  const c = await one(`${CLIENT_SQL} and u.id = $3`, [today(), currentMonth(), id]);
+  if (c?.subscription) c.nextDue = await nextDueFor(c.subscription);
+  return c;
+}
+
+// ---------- vencimentos / renovação ----------
+/** Data de vencimento da mensalidade do mês (dia de vencimento limitado ao fim do mês). */
+export const dueDate = (month, dueDay) => `${month}-${pad(Math.min(Number(dueDay || 1), daysInMonth(month)))}`;
+const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000);
+
+/** Próximo vencimento ainda não pago de uma assinatura (este mês ou o próximo). */
+export async function nextDueFor(sub, allPays) {
+  if (!sub || sub.status !== 'active') return null;
+  const t = today();
+  const pays = allPays
+    ? allPays.filter((p) => p.subscriptionId === sub.id)
+    : await q(`select subscription_id, month, status, id, amount from payments where subscription_id = $1 and month >= $2`, [sub.id, shiftMonth(currentMonth(), -3)]);
+  // vencida e não paga (meses anteriores ou este)
+  const overdue = pays
+    .filter((p) => p.status === 'pending' && dueDate(p.month, sub.dueDay) < t)
+    .sort((a, b) => a.month.localeCompare(b.month))[0];
+  if (overdue) {
+    const d = dueDate(overdue.month, sub.dueDay);
+    return { month: overdue.month, dueDate: d, daysLeft: daysBetween(t, d), amount: Number(overdue.amount), paymentId: overdue.id, overdue: true };
+  }
+  for (const m of [currentMonth(), shiftMonth(currentMonth(), 1)]) {
+    const d = dueDate(m, sub.dueDay);
+    const p = pays.find((x) => x.month === m);
+    if (d >= t && p?.status !== 'paid') {
+      return { month: m, dueDate: d, daysLeft: daysBetween(t, d), amount: Number(p?.amount ?? sub.price), paymentId: p?.id || null, overdue: false };
+    }
+  }
+  return null;
+}
+
+/** Vencidos (não pagos) e vencimentos dos próximos `days` dias. */
+export async function dueList(days = 7) {
+  const subs = await q(
+    `select s.id, s.client_id, s.price, s.due_day, s.status, u.name, u.phone, coalesce(p.name, '') as plan_name
+       from subscriptions s join users u on u.id = s.client_id left join plans p on p.id = s.plan_id
+      where s.status = 'active'`
+  );
+  const pays = await q(
+    `select subscription_id, month, status, id, amount from payments where month >= $1`,
+    [shiftMonth(currentMonth(), -3)]
+  );
+  const t = today();
+  const out = [];
+  for (const s of subs) {
+    const n = await nextDueFor({ ...s, status: 'active' }, pays);
+    if (!n) continue;
+    if (n.overdue || n.daysLeft <= days) {
+      out.push({ clientId: s.clientId, name: s.name, phone: s.phone, planName: s.planName, ...n });
+    }
+  }
+  out.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return { today: t, overdue: out.filter((x) => x.overdue), upcoming: out.filter((x) => !x.overdue) };
+}
+
+/** Histórico completo do cliente: cortes e pagamentos. */
+export async function clientHistory(clientId) {
+  const [cuts, payments, sub] = await Promise.all([
+    q(
+      `select * from appointment_view where client_id = $1 and (status <> 'scheduled' or date < $2)
+        order by date desc, time desc limit 200`,
+      [clientId, today()]
+    ),
+    q('select * from payments where client_id = $1 order by month desc limit 60', [clientId]),
+    one(`select due_day from subscriptions where client_id = $1 order by (status <> 'canceled') desc, start_date desc limit 1`, [clientId]),
+  ]);
+  for (const p of payments) p.dueDate = dueDate(p.month, sub?.dueDay);
+  const done = cuts.filter((c) => c.status === 'done').length;
+  const missed = cuts.length - done;
+  const paid = payments.filter((p) => p.status === 'paid').reduce((s, p) => s + Number(p.amount), 0);
+  return { cuts, payments, totals: { done, missed, paid: Math.round(paid * 100) / 100, payments: payments.length } };
 }
 
 export async function getAppointment(id) {
@@ -246,7 +322,7 @@ export async function dashboard(month) {
   const months = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
   await Promise.all([ensurePayments(months), ensureAppointments(t, t)]);
 
-  const [report, hist, todayList, byPlan, active, alerts] = await Promise.all([
+  const [report, hist, todayList, byPlan, active, alerts, missedRows, due] = await Promise.all([
     monthReport(month),
     q(
       `select month,
@@ -267,7 +343,21 @@ export async function dashboard(month) {
         order by date desc limit 10`,
       [t]
     ),
+    q(
+      `select client_id, client_name, client_phone, date, time from appointment_view
+        where status = 'missed' and date between $1::date and $2::date order by client_name, date`,
+      [monthFirst(month), monthLast(month)]
+    ),
+    dueList(7),
   ]);
+  // quem faltou no mês, agrupado por cliente
+  const missedMap = new Map();
+  for (const r of missedRows) {
+    const m = missedMap.get(r.clientId) || { clientId: r.clientId, name: r.clientName, phone: r.clientPhone, dates: [] };
+    m.dates.push(r.date);
+    missedMap.set(r.clientId, m);
+  }
+  const missed = [...missedMap.values()].sort((a, b) => b.dates.length - a.dates.length || a.name.localeCompare(b.name));
 
   return {
     month,
@@ -281,5 +371,7 @@ export async function dashboard(month) {
     today: todayList,
     byPlan,
     alerts,
+    missed,
+    due,
   };
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useAuth, ROLE_LABEL } from '../auth.jsx';
 import { Avatar, Field, useToast } from '../ui.jsx';
+import { invalidateCatalog } from '../components/useCatalog.js';
 import PushCard from '../components/PushCard.jsx';
 
 function InstallCard() {
@@ -35,7 +36,7 @@ export default function Settings() {
 
   const saveSettings = async (e) => {
     e.preventDefault();
-    try { setS(await api('/settings', { method: 'PUT', body: s })); toast('Configurações salvas ✔'); } catch (err) { toast(err.message, 'error'); }
+    try { setS(await api('/settings', { method: 'PUT', body: s })); invalidateCatalog(); toast('Configurações salvas ✔'); } catch (err) { toast(err.message, 'error'); }
   };
   const runNow = async () => {
     try { await api('/push/run', { method: 'POST' }); toast('Verificação de lembretes executada'); } catch (err) { toast(err.message, 'error'); }
@@ -72,7 +73,26 @@ export default function Settings() {
               <input className="input" type="number" min="0" max="23" value={s.reminderDayHour} onChange={(e) => setS({ ...s, reminderDayHour: e.target.value })} />
             </Field>
           </div>
-          <p className="tiny muted">O servidor verifica a cada minuto e envia o push para os clientes com notificações ativas. O aviso do dia só é enviado antes do horário do corte.</p>
+          <div className="field">
+            <label>Dias em que a barbearia fecha (não aparecem para agendar)</label>
+            <div className="tabs" style={{ flexWrap: 'wrap' }}>
+              {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d, i) => {
+                const closed = (s.closedWeekdays || []).includes(i);
+                return (
+                  <button
+                    type="button"
+                    key={d}
+                    className={closed ? 'active' : ''}
+                    style={closed ? { color: 'var(--red)' } : undefined}
+                    onClick={() => setS({ ...s, closedWeekdays: closed ? s.closedWeekdays.filter((x) => x !== i) : [...(s.closedWeekdays || []), i] })}
+                  >
+                    {d}{closed ? ' · fechado' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <p className="tiny muted">Os lembretes de corte e de renovação (3 dias antes e no dia do vencimento) vão por push para os clientes com notificações ativas. O aviso do dia do corte só é enviado antes do horário.</p>
           <div className="row wrap">
             <button className="btn primary">Salvar</button>
             <button type="button" className="btn" onClick={runNow}>Rodar verificação agora</button>

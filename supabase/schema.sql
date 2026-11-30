@@ -124,6 +124,18 @@ create table if not exists push_subscriptions (
   created_at timestamptz not null default now()
 );
 
+-- ---------- v2: dias fechados, vencimento da assinatura, registro de avisos ----------
+-- dias da semana em que a barbearia fecha (0 = domingo)
+alter table settings add column if not exists closed_weekdays smallint[] not null default '{0}';
+-- dia do mês em que vence a mensalidade (1 a 28)
+alter table subscriptions add column if not exists due_day smallint check (due_day between 1 and 28);
+update subscriptions set due_day = least(extract(day from start_date)::int, 28) where due_day is null;
+-- avisos já enviados (evita mandar o mesmo lembrete de renovação duas vezes)
+create table if not exists notification_log (
+  key text primary key,
+  sent_at timestamptz not null default now()
+);
+
 create or replace view appointment_view with (security_invoker = true) as
 select a.*,
        c.name as client_name,
@@ -154,6 +166,7 @@ alter table appointments enable row level security;
 alter table appointment_products enable row level security;
 alter table payments enable row level security;
 alter table push_subscriptions enable row level security;
+alter table notification_log enable row level security;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'revoke all on all tables in schema public from anon, authenticated';

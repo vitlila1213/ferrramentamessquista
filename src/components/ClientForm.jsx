@@ -6,7 +6,7 @@ import { useCatalog } from './useCatalog.js';
 /** Cadastro / edição de cliente de assinatura. */
 export default function ClientForm({ client, onClose, onSaved }) {
   const toast = useToast();
-  const { plans, services, barbers } = useCatalog();
+  const { plans, services, barbers, closedWeekdays } = useCatalog();
   const sub = client?.subscription;
   const [f, setF] = useState({
     name: client?.name || '',
@@ -20,6 +20,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
     barberId: sub?.barberId || '',
     defaultServiceId: sub?.defaultServiceId || '',
     startDate: sub?.startDate || todayISO(),
+    dueDay: sub?.dueDay || Math.min(Number((sub?.startDate || todayISO()).slice(8, 10)), 28),
     status: sub?.status || 'active',
   });
   const [busy, setBusy] = useState(false);
@@ -39,7 +40,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
           method: 'PUT',
           body: {
             name: f.name, email: f.email, phone: f.phone, password: f.password || undefined,
-            subscription: { planId: f.planId, price: f.price, weekday: Number(f.weekday), time: f.time, barberId: f.barberId, defaultServiceId: f.defaultServiceId, startDate: f.startDate, status: f.status },
+            subscription: { planId: f.planId, price: f.price, weekday: Number(f.weekday), time: f.time, barberId: f.barberId, defaultServiceId: f.defaultServiceId, startDate: f.startDate, status: f.status, dueDay: Number(f.dueDay) },
           },
         });
       } else {
@@ -90,7 +91,15 @@ export default function ClientForm({ client, onClose, onSaved }) {
           <Field label="Valor mensal (R$)"><input className="input" type="number" step="0.01" min="0" value={f.price} onChange={set('price')} /></Field>
           <Field label="Dia fixo da semana">
             <select className="input" value={f.weekday} onChange={set('weekday')}>
-              {WEEKDAYS.map((d, i) => <option key={i} value={i}>{d}</option>)}
+              {WEEKDAYS.map((d, i) => {
+                const closed = closedWeekdays.includes(i) && Number(sub?.weekday) !== i;
+                return <option key={i} value={i} disabled={closed}>{d}{closed ? ' (fechado)' : ''}</option>;
+              })}
+            </select>
+          </Field>
+          <Field label="Dia do vencimento (todo mês)">
+            <select className="input" value={f.dueDay} onChange={set('dueDay')}>
+              {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>Dia {d}</option>)}
             </select>
           </Field>
           <Field label="Horário"><TimeSelect value={f.time} onChange={(time) => setF({ ...f, time })} required /></Field>

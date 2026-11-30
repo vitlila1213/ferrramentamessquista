@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, getToken, setToken } from './api.js';
+import { invalidateCatalog } from './components/useCatalog.js';
 
 const AuthCtx = createContext(null);
 
@@ -28,6 +29,7 @@ export function AuthProvider({ children }) {
     []
   );
   const finishLogin = useCallback((r) => {
+    invalidateCatalog(); // catálogo muda conforme o perfil (barbeiro não vê valores)
     setToken(r.token);
     setUser(r.user);
   }, []);
@@ -39,6 +41,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
+    invalidateCatalog();
     setToken(null);
     setUser(null);
   }, []);

@@ -61,6 +61,14 @@ export default function ClientHome() {
               <div style={{ marginTop: 4 }}>{payment ? <PayBadge status={payment.status} /> : null}</div>
             </div>
           </div>
+          {client.nextDue && (client.nextDue.overdue || client.nextDue.daysLeft <= 7) && (
+            <div className={`alert ${client.nextDue.overdue ? 'red' : ''}`} style={{ marginTop: 12 }}>
+              {client.nextDue.overdue
+                ? `Sua mensalidade venceu em ${dm(client.nextDue.dueDate)}. Renove na barbearia para continuar com seus cortes.`
+                : `Sua assinatura vence ${client.nextDue.daysLeft === 0 ? 'hoje' : `em ${client.nextDue.daysLeft} dia${client.nextDue.daysLeft > 1 ? 's' : ''} (${dm(client.nextDue.dueDate)})`}. Renove para garantir seus cortes da semana ✂️`}
+            </div>
+          )}
+          {sub.dueDay && <div className="tiny faint" style={{ marginTop: 8 }}>Vencimento todo dia {sub.dueDay}.</div>}
         </div>
       )}
 

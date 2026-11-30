@@ -53,7 +53,9 @@ Lembretes: o `vercel.json` agenda `/api/cron/reminders` às 8h e 19h (horário d
 
 **Administrador** — painel de faturamento, clientes e assinaturas, mês completo de cada cliente, agenda com realocação (só dentro da mesma semana), catálogo (serviços, produtos, planos), relatório completo com CSV/impressão, equipe e configurações.
 
-**Colaborador** — agenda, clientes, registrar corte (serviço + produtos) e faltas.
+**Barbeiro (colaborador)** — login próprio (criado em Equipe); vê só a própria agenda, sem nenhum valor; registra corte (serviço + produtos) e faltas.
+
+Também no admin: vencimento da mensalidade por cliente (dia 1–28), card de vencimentos próximos/vencidos com WhatsApp e "Pago", lembrete push de renovação (3 dias antes e no dia), quem faltou no mês, selo pago/pendente na lista de clientes, histórico completo de cortes e pagamentos na ficha e dias em que a barbearia fecha (padrão: domingo).
 
 **Cliente** — próximo corte, semanas do mês, plano/pagamento, histórico e notificações.
 

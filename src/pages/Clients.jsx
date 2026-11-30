@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, dateLong, money, WEEKDAYS } from '../api.js';
+import { api, currentMonth, dateLong, money, monthLabel, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { ErrorBox, Icon, Loading, SubBadge, useLoad } from '../ui.jsx';
+import { ErrorBox, Icon, Loading, PayBadge, SubBadge, useLoad } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
 
 export default function Clients() {
@@ -60,9 +60,11 @@ export default function Clients() {
                     {c.nextAppointment && ` · próximo: ${dateLong(c.nextAppointment.date)}`}
                   </div>
                 </div>
-                <div className="col hide-mobile" style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <span className="num small">{c.subscription ? money(c.subscription.price) : ''}</span>
-                  <SubBadge status={c.subscription?.status} />
+                <div className="col" style={{ alignItems: 'flex-end', gap: 4 }}>
+                  <span className="num small hide-mobile">{c.subscription ? money(c.subscription.price) : ''}</span>
+                  {c.subscription?.status === 'active' && c.paymentStatus
+                    ? <span title={`Mensalidade de ${monthLabel(currentMonth()).toLowerCase()}`}><PayBadge status={c.paymentStatus} /></span>
+                    : <SubBadge status={c.subscription?.status} />}
                 </div>
               </Link>
             ))}

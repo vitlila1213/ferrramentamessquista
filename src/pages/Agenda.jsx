@@ -7,12 +7,14 @@ import { useCatalog } from '../components/useCatalog.js';
 
 export default function Agenda() {
   const { user } = useAuth();
-  const { barbers } = useCatalog();
+  const { barbers, closedWeekdays } = useCatalog();
+  const isBarber = user.role === 'collaborator';
+  const isClosed = (d) => closedWeekdays.includes(parseISO(d).getDay());
   const t = todayISO();
   const [wk, setWk] = useState(weekStart(t));
   const [day, setDay] = useState(t);
   const [view, setView] = useState('day');
-  const [barber, setBarber] = useState(user.role === 'collaborator' ? user.id : '');
+  const [barber, setBarber] = useState(isBarber ? user.id : '');
   const [open, setOpen] = useState(null);
 
   const to = addDays(wk, 6);
@@ -40,7 +42,7 @@ export default function Agenda() {
     <div className="stack">
       <div className="page-head">
         <div>
-          <h1>Agenda da semana</h1>
+          <h1>{isBarber ? 'Minha agenda' : 'Agenda da semana'}</h1>
           <div className="sub">{dm(wk)} a {dm(to)} · {data?.length || 0} cortes · {stats.done || 0} realizados</div>
         </div>
         <div className="row wrap">
@@ -55,21 +57,31 @@ export default function Agenda() {
           <button className={view === 'day' ? 'active' : ''} onClick={() => setView('day')}>Por dia</button>
           <button className={view === 'week' ? 'active' : ''} onClick={() => setView('week')}>Semana toda</button>
         </div>
-        <select className="input" style={{ width: 'auto', minWidth: 180 }} value={barber} onChange={(e) => setBarber(e.target.value)}>
-          <option value="">Todos os barbeiros</option>
-          {barbers.map((b) => <option key={b.id} value={b.id}>{b.id === user.id ? `${b.name} (eu)` : b.name}</option>)}
-        </select>
+        {!isBarber && (
+          <select className="input" style={{ width: 'auto', minWidth: 180 }} value={barber} onChange={(e) => setBarber(e.target.value)}>
+            <option value="">Todos os barbeiros</option>
+            {barbers.map((b) => <option key={b.id} value={b.id}>{b.id === user.id ? `${b.name} (eu)` : b.name}</option>)}
+          </select>
+        )}
       </div>
 
       {view === 'day' && (
         <div className="daystrip">
-          {days.map((d) => (
-            <button key={d} className={`${d === day ? 'active' : ''} ${d === t ? 'today' : ''}`} onClick={() => setDay(d)}>
-              <small>{WEEKDAYS_SHORT[parseISO(d).getDay()]}</small>
-              <b>{parseISO(d).getDate()}</b>
-              <span className="count">{(byDay[d] || []).length}</span>
-            </button>
-          ))}
+          {days.map((d) => {
+            const closed = isClosed(d) && !(byDay[d] || []).length;
+            return (
+              <button
+                key={d}
+                className={`${d === day ? 'active' : ''} ${d === t ? 'today' : ''} ${closed ? 'closed' : ''}`}
+                onClick={() => setDay(d)}
+                title={closed ? 'Barbearia fechada' : undefined}
+              >
+                <small>{WEEKDAYS_SHORT[parseISO(d).getDay()]}</small>
+                <b>{parseISO(d).getDate()}</b>
+                {closed ? <span className="closed-tag">Fechado</span> : <span className="count">{(byDay[d] || []).length}</span>}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -78,7 +90,9 @@ export default function Agenda() {
         <div className="card pad-0">
           {view === 'day' && <div style={{ padding: '14px 16px 4px' }}><h2>{dateLong(day)}</h2></div>}
           <div className="list">
-            {list.length === 0 && <div className="empty">Nenhum corte agendado.</div>}
+            {list.length === 0 && (
+              <div className="empty">{view === 'day' && isClosed(day) ? 'Barbearia fechada neste dia.' : 'Nenhum corte agendado.'}</div>
+            )}
             {list.map((a, i) => (
               <div key={a.id}>
                 {view === 'week' && (i === 0 || list[i - 1].date !== a.date) && (

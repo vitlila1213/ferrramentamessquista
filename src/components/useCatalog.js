@@ -9,13 +9,19 @@ export function invalidateCatalog() {
 }
 
 async function fetchCatalog() {
-  const [services, products, plans, team] = await Promise.all([
-    api('/services'), api('/products'), api('/plans'), api('/team').catch(() => []),
+  const [services, products, plans, team, settings] = await Promise.all([
+    api('/services'), api('/products'), api('/plans'), api('/team').catch(() => []), api('/settings').catch(() => ({})),
   ]);
-  return { services, products, plans, team, barbers: team.filter((u) => u.active !== false) };
+  return {
+    services, products, plans, team,
+    barbers: team.filter((u) => u.active !== false),
+    closedWeekdays: settings.closedWeekdays || [0],
+  };
 }
 
-/** Serviços, produtos, planos e equipe (com cache simples em memória). */
+const EMPTY = { services: [], products: [], plans: [], team: [], barbers: [], closedWeekdays: [0] };
+
+/** Serviços, produtos, planos, equipe e dias fechados (com cache simples em memória). */
 export function useCatalog() {
   const [data, setData] = useState(cache);
   useEffect(() => {
@@ -23,5 +29,5 @@ export function useCatalog() {
     pending = pending || fetchCatalog().finally(() => { pending = null; });
     pending.then((d) => { cache = d; setData(d); }).catch(() => {});
   }, []);
-  return data || { services: [], products: [], plans: [], team: [], barbers: [] };
+  return data || EMPTY;
 }

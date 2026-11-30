@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api, apptStatus, currentMonth, money, monthLabel, WEEKDAYS } from '../api.js';
+import { api, apptStatus, currentMonth, dateLong, dm, money, monthLabel, STATUS, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Avatar, ErrorBox, Icon, Loading, MonthPicker, PayBadge, SubBadge, useLoad, useToast } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
@@ -15,10 +15,12 @@ export default function ClientDetail() {
   const [month, setMonth] = useState(currentMonth());
   const client = useLoad(() => api(`/clients/${id}`), [id]);
   const md = useLoad(() => api(`/clients/${id}/month?month=${month}`), [id, month]);
+  const hist = useLoad(() => api(`/clients/${id}/history`), [id]);
+  const [histTab, setHistTab] = useState('cuts');
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState(null);
 
-  const reloadAll = () => { client.reload(); md.reload(); };
+  const reloadAll = () => { client.reload(); md.reload(); hist.reload(); };
   const c = client.data;
   const sub = c?.subscription;
 
@@ -31,6 +33,8 @@ export default function ClientDetail() {
       await api(`/payments/${p.id}`, { method: 'POST', body: { status: p.status === 'paid' ? 'pending' : 'paid', method: 'pix' } });
       toast(p.status === 'paid' ? 'Pagamento estornado' : 'Pagamento registrado ✔');
       md.reload();
+      hist.reload();
+      client.reload();
     } catch (e) { toast(e.message, 'error'); }
   };
 
@@ -67,6 +71,13 @@ export default function ClientDetail() {
             <div className="stat"><span className="label">Barbeiro</span><span style={{ fontWeight: 600 }}>{sub.barberName || '—'}</span></div>
           </div>
         )}
+        {sub && c.nextDue && (
+          <div className={`alert ${c.nextDue.overdue ? 'red' : c.nextDue.daysLeft <= 7 ? '' : 'blue'}`} style={{ marginTop: 14 }}>
+            {c.nextDue.overdue
+              ? `Mensalidade vencida em ${dm(c.nextDue.dueDate)} — ${money(c.nextDue.amount)} em aberto.`
+              : `Próximo vencimento: ${dateLong(c.nextDue.dueDate)} (${c.nextDue.daysLeft === 0 ? 'hoje' : `em ${c.nextDue.daysLeft} dias`}) · vence todo dia ${sub.dueDay}.`}
+          </div>
+        )}
       </div>
 
       <div className="page-head" style={{ marginBottom: 0 }}>
@@ -98,6 +109,53 @@ export default function ClientDetail() {
             <WeekCards weeks={md.data.weeks} onOpen={(a) => setOpen({ ...a, clientName: c.name, clientPhone: c.phone })} />
           </div>
         </>
+      )}
+
+      <div className="page-head" style={{ marginBottom: 0 }}>
+        <h2>Histórico</h2>
+        <div className="tabs" style={{ flex: '0 1 280px' }}>
+          <button className={histTab === 'cuts' ? 'active' : ''} onClick={() => setHistTab('cuts')}>Cortes</button>
+          <button className={histTab === 'pays' ? 'active' : ''} onClick={() => setHistTab('pays')}>Pagamentos</button>
+        </div>
+      </div>
+      {hist.error && <ErrorBox error={hist.error} />}
+      {!hist.data ? <Loading /> : (
+        <div className="card pad-0">
+          <div className="row wrap" style={{ padding: '14px 18px', gap: 18, borderBottom: '1px solid var(--border)' }}>
+            <span className="small">Cortes feitos <b className="green">{hist.data.totals.done}</b></span>
+            <span className="small">Faltas <b className="red">{hist.data.totals.missed}</b></span>
+            <span className="small">Total pago <b className="gold">{money(hist.data.totals.paid)}</b></span>
+          </div>
+          <div className="list">
+            {histTab === 'cuts' && hist.data.cuts.length === 0 && <div className="empty">Nenhum corte ainda.</div>}
+            {histTab === 'cuts' && hist.data.cuts.map((a) => {
+              const st = STATUS[apptStatus(a)];
+              return (
+                <div key={a.id} className="list-item">
+                  <div className="timebox">{dm(a.date)}</div>
+                  <div className="grow">
+                    <div style={{ fontWeight: 600 }}>{a.serviceName || (a.status === 'done' ? 'Corte' : '—')}</div>
+                    <div className="tiny muted">{WEEKDAYS[new Date(a.date + 'T12:00').getDay()]} · {a.time}{a.barberName ? ` · ${a.barberName}` : ''}{Number(a.productsTotal) ? ` · produtos ${money(a.productsTotal)}` : ''}</div>
+                  </div>
+                  <span className={`badge ${st.cls}`}>{st.label}</span>
+                </div>
+              );
+            })}
+            {histTab === 'pays' && hist.data.payments.length === 0 && <div className="empty">Nenhuma mensalidade ainda.</div>}
+            {histTab === 'pays' && hist.data.payments.map((p) => (
+              <div key={p.id} className="list-item">
+                <div className="grow">
+                  <div style={{ fontWeight: 600 }}>{monthLabel(p.month)}</div>
+                  <div className="tiny muted">
+                    Vencimento {dm(p.dueDate)}{p.paidAt ? ` · pago em ${new Date(p.paidAt).toLocaleDateString('pt-BR')}` : ''}{p.method ? ` · ${p.method}` : ''}
+                  </div>
+                </div>
+                <span className="num small">{money(p.amount)}</span>
+                <PayBadge status={p.status} />
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}

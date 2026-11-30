@@ -457,3 +457,9 @@ button.week:hover { transform: translateY(-2px); }
   .badge { background: none !important; color: #000 !important; border: 1px solid #999; }
   .print-only { display: block; }
 }
+.grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1180px) { .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid-5 > :first-child { grid-column: 1 / -1; } }
+.daystrip button.closed { opacity: .45; cursor: default; }
+.daystrip button.closed b { text-decoration: line-through; text-decoration-color: rgba(255,255,255,.35); }
+.closed-tag { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--red); }
