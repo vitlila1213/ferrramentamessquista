@@ -186,13 +186,13 @@ export default function Login() {
                     <label className="login-field">
                       E-mail ou telefone
                       <div className="login-input">{ICON.user}
-                        <input autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" required />
+                        <input autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" required />
                       </div>
                     </label>
                     <label className="login-field">
                       Senha
                       <div className="login-input">{ICON.lock}
-                        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
+                        <input type="password" autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
                       </div>
                     </label>
                     <div className="login-row">

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, money, todayISO, WEEKDAYS } from '../api.js';
-import { Field, Modal, TimeSelect, useToast } from '../ui.jsx';
+import { Field, Modal, PasswordInput, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
 
 /** Cadastro / edição de cliente de assinatura. */
@@ -76,7 +76,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
           <Field label="Telefone / WhatsApp"><input className="input" inputMode="tel" value={f.phone} onChange={set('phone')} placeholder="(31) 99999-9999" /></Field>
           <Field label="E-mail"><input className="input" type="email" value={f.email} onChange={set('email')} /></Field>
           <Field label={client ? 'Nova senha (deixe vazio para manter)' : 'Senha de acesso do cliente'} full>
-            <input className="input" value={f.password} onChange={set('password')} placeholder={client ? '' : 'Padrão: 1234'} />
+            <PasswordInput value={f.password} onChange={(password) => setF({ ...f, password })} placeholder={client ? '' : 'Padrão: 1234'} />
           </Field>
         </div>
 

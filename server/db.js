@@ -67,14 +67,24 @@ export async function closeDb() {
   pool = null;
 }
 
+// Senhas são salvas sem espaços nas pontas (teclado do celular costuma acrescentar um no fim).
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  const hash = crypto.scryptSync(String(password).trim(), salt, 64).toString('hex');
   return `${salt}:${hash}`;
+}
+function matches(password, salt, hash) {
+  const test = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(test, 'hex'));
 }
 export function checkPassword(password, stored) {
   if (!stored) return false;
   const [salt, hash] = stored.split(':');
-  const test = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(test, 'hex'));
+  const raw = String(password ?? '');
+  // aceita com ou sem espaços nas pontas (contas antigas podem ter sido salvas com espaço)
+  return (
+    matches(raw, salt, hash) ||
+    (raw.trim() !== raw && matches(raw.trim(), salt, hash)) ||
+    matches(`${raw.trim()} `, salt, hash) // conta antiga salva com espaço no fim
+  );
 }

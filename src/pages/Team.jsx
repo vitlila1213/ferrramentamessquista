@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 import { useAuth, ROLE_LABEL } from '../auth.jsx';
-import { Avatar, ErrorBox, Field, Icon, Loading, Modal, useLoad, useToast } from '../ui.jsx';
+import { Avatar, ErrorBox, Field, Icon, Loading, Modal, PasswordInput, useLoad, useToast } from '../ui.jsx';
 import { invalidateCatalog } from '../components/useCatalog.js';
 
 function MemberForm({ member, onClose, onSaved }) {
@@ -24,7 +24,7 @@ function MemberForm({ member, onClose, onSaved }) {
         <Field label="Nome" full><input className="input" value={f.name} onChange={set('name')} required /></Field>
         <Field label="E-mail (login)"><input className="input" type="email" value={f.email} onChange={set('email')} required /></Field>
         <Field label="Telefone"><input className="input" value={f.phone} onChange={set('phone')} /></Field>
-        <Field label={member ? 'Nova senha (opcional)' : 'Senha'}><input className="input" value={f.password} onChange={set('password')} required={!member} /></Field>
+        <Field label={member ? 'Nova senha (opcional)' : 'Senha'}><PasswordInput value={f.password} onChange={(password) => setF({ ...f, password })} required={!member} /></Field>
         <Field label="Acesso">
           <select className="input" value={f.role} onChange={set('role')}>
             <option value="collaborator">Colaborador (barbeiro)</option>

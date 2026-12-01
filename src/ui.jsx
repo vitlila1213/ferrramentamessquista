@@ -131,6 +131,28 @@ export function TimeSelect({ value, onChange, required }) {
   );
 }
 
+/**
+ * Campo para o admin definir a senha de alguém. Fica visível (para passar ao cliente),
+ * mas sem correção automática: no celular o teclado colocava a 1ª letra maiúscula e
+ * um espaço no fim, e a senha salva não batia com a digitada no login.
+ */
+export function PasswordInput({ value, onChange, placeholder, required }) {
+  return (
+    <input
+      className="input"
+      value={value}
+      onChange={(e) => onChange(e.target.value.replace(/\s+$/, ''))}
+      placeholder={placeholder}
+      required={required}
+      autoCapitalize="none"
+      autoCorrect="off"
+      autoComplete="new-password"
+      spellCheck={false}
+      inputMode="text"
+    />
+  );
+}
+
 export function Field({ label, children, full }) {
   return <div className={`field ${full ? 'full' : ''}`}><label>{label}</label>{children}</div>;
 }
