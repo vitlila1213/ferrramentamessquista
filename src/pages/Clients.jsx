@@ -21,14 +21,17 @@ export default function Clients() {
   });
   const counts = (data || []).reduce((m, c) => ({ ...m, [c.subscription?.status || 'none']: (m[c.subscription?.status || 'none'] || 0) + 1 }), {});
 
+  // admin abre a ficha do cliente; o barbeiro só vê a lista (sem valores)
+  const Row = isAdmin ? Link : 'div';
+
   return (
     <div className="stack">
       <div className="page-head">
         <div>
-          <h1>Clientes de assinatura</h1>
+          <h1>{isAdmin ? 'Clientes de assinatura' : 'Meus clientes'}</h1>
           <div className="sub">{counts.active || 0} ativos · {counts.paused || 0} pausados · {counts.canceled || 0} cancelados</div>
         </div>
-        {isAdmin && <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" />Novo cliente</button>}
+        <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" />Novo cliente</button>
       </div>
 
       <div className="row wrap">
@@ -49,7 +52,7 @@ export default function Clients() {
           <div className="list">
             {list.length === 0 && <div className="empty">Nenhum cliente encontrado.</div>}
             {list.map((c) => (
-              <Link key={c.id} to={`/clientes/${c.id}`} className="list-item">
+              <Row key={c.id} {...(isAdmin ? { to: `/clientes/${c.id}` } : {})} className="list-item">
                 <div className="grow">
                   <div className="row" style={{ gap: 8 }}>
                     <span style={{ fontWeight: 600 }}>{c.name}</span>
@@ -61,12 +64,12 @@ export default function Clients() {
                   </div>
                 </div>
                 <div className="col" style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <span className="num small hide-mobile">{c.subscription ? money(c.subscription.price) : ''}</span>
+                  {isAdmin && <span className="num small hide-mobile">{c.subscription ? money(c.subscription.price) : ''}</span>}
                   {c.subscription?.status === 'active' && c.paymentStatus
                     ? <span title={`Mensalidade de ${monthLabel(currentMonth()).toLowerCase()}`}><PayBadge status={c.paymentStatus} /></span>
                     : <SubBadge status={c.subscription?.status} />}
                 </div>
-              </Link>
+              </Row>
             ))}
           </div>
         </div>

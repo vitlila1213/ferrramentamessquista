@@ -2,11 +2,14 @@ import { useState } from 'react';
 import { api, money, todayISO, WEEKDAYS } from '../api.js';
 import { Field, Modal, PasswordInput, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
+import { useAuth } from '../auth.jsx';
 
 /** Cadastro / edição de cliente de assinatura. */
 export default function ClientForm({ client, onClose, onSaved }) {
   const toast = useToast();
   const { plans, services, barbers, closedWeekdays } = useCatalog();
+  const { user } = useAuth();
+  const isAdmin = user.role === 'admin'; // barbeiro cadastra sem valores nem cobrança
   const sub = client?.subscription;
   const [f, setF] = useState({
     name: client?.name || '',
@@ -86,10 +89,10 @@ export default function ClientForm({ client, onClose, onSaved }) {
           <Field label="Plano">
             <select className="input" value={f.planId} onChange={onPlan} required>
               <option value="">Selecione…</option>
-              {plans.filter((p) => p.active || p.id === f.planId).map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.price)}</option>)}
+              {plans.filter((p) => p.active || p.id === f.planId).map((p) => <option key={p.id} value={p.id}>{p.name}{isAdmin ? ` · ${money(p.price)}` : ''}</option>)}
             </select>
           </Field>
-          <Field label="Valor mensal (R$)"><input className="input" type="number" step="0.01" min="0" value={f.price} onChange={set('price')} /></Field>
+          {isAdmin && <Field label="Valor mensal (R$)"><input className="input" type="number" step="0.01" min="0" value={f.price} onChange={set('price')} /></Field>}
           <Field label="Dia fixo da semana">
             <select className="input" value={f.weekday} onChange={set('weekday')}>
               {WEEKDAYS.map((d, i) => {
@@ -98,6 +101,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
               })}
             </select>
           </Field>
+          {isAdmin && (<>
           <Field label="Dia do vencimento (todo mês)">
             <select className="input" value={f.dueDay} onChange={set('dueDay')}>
               {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>Dia {d}</option>)}
@@ -109,13 +113,16 @@ export default function ClientForm({ client, onClose, onSaved }) {
               {[1, 2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>Pacote de {n} corte{n > 1 ? 's' : ''}</option>)}
             </select>
           </Field>
+          </>)}
           <Field label="Horário"><TimeSelect value={f.time} onChange={(time) => setF({ ...f, time })} required /></Field>
+          {isAdmin && (
           <Field label="Barbeiro preferido">
             <select className="input" value={f.barberId} onChange={set('barberId')}>
               <option value="">—</option>
               {barbers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           </Field>
+          )}
           <Field label="Serviço padrão">
             <select className="input" value={f.defaultServiceId} onChange={set('defaultServiceId')}>
               <option value="">Escolher em cada corte</option>
@@ -133,7 +140,8 @@ export default function ClientForm({ client, onClose, onSaved }) {
             </Field>
           )}
         </div>
-        {f.cutsPerCycle !== '' && (
+        {!isAdmin && <div className="alert blue">O cliente fica na sua agenda. Valor, vencimento e pacote de cortes são definidos pelo administrador.</div>}
+        {isAdmin && f.cutsPerCycle !== '' && (
           <div className="alert">
             Pacote de {f.cutsPerCycle} corte{Number(f.cutsPerCycle) > 1 ? 's' : ''} por ciclo: cada ciclo começa no dia {f.dueDay} (vencimento) e vai até a véspera do próximo vencimento.
             Os cortes são agendados semana a semana até completar o pacote; semanas além disso ficam livres até a renovação. Faltas contam como corte usado.

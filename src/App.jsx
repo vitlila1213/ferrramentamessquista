@@ -12,6 +12,7 @@ import Reports from './pages/Reports.jsx';
 import Team from './pages/Team.jsx';
 import Settings from './pages/Settings.jsx';
 import ClientHome from './pages/ClientHome.jsx';
+import Earnings from './pages/Earnings.jsx';
 
 // Seções da lateral por perfil
 const NAV = {
@@ -31,6 +32,8 @@ const NAV = {
   collaborator: [
     { section: 'PRINCIPAL', items: [
       { to: '/', label: 'Minha agenda', icon: 'calendar', end: true },
+      { to: '/clientes', label: 'Clientes', icon: 'users' },
+      { to: '/ganhos', label: 'Meus ganhos', icon: 'money' },
     ] },
     { section: 'CONTA', items: [{ to: '/config', label: 'Conta', icon: 'settings' }] },
   ],
@@ -244,6 +247,8 @@ export default function App() {
         {user.role === 'collaborator' && (
           <>
             <Route path="/" element={<Agenda />} />
+            <Route path="/clientes" element={<Clients />} />
+            <Route path="/ganhos" element={<Earnings />} />
           </>
         )}
         {user.role === 'client' && <Route path="/" element={<ClientHome />} />}

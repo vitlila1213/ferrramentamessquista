@@ -186,9 +186,14 @@ app.put('/api/team/:id', ADMIN, wrap(async (req, res) => {
 
 // ---------- clientes de assinatura ----------
 // Clientes (com valores) só para o administrador; o barbeiro vê apenas a própria agenda.
-app.get('/api/clients', ADMIN, wrap(async (req, res) => {
+app.get('/api/clients', STAFF, wrap(async (req, res) => {
   await ensureMonth(currentMonth());
-  res.json(await listClients());
+  const list = await listClients();
+  if (!isBarber(req)) return res.json(list);
+  // barbeiro: só os clientes dele, sem valores nem situação de pagamento
+  res.json(list
+    .filter((c) => c.subscription?.barberId === req.user.id)
+    .map(({ paymentStatus, ...c }) => ({ ...c, subscription: (({ price, ...sub }) => sub)(c.subscription) })));
 }));
 
 app.get('/api/clients/:id', ADMIN, wrap(async (req, res) => {
@@ -230,8 +235,14 @@ async function validateSub(body) {
 }
 const emptyToNull = (v) => (v === '' || v === undefined ? null : v);
 
-app.post('/api/clients', ADMIN, wrap(async (req, res) => {
-  const { name, email, phone, password, weekday, time, barberId, startDate, price, defaultServiceId, dueDay, cutsPerCycle } = req.body;
+app.post('/api/clients', STAFF, wrap(async (req, res) => {
+  const { name, email, phone, password, weekday, time, startDate, defaultServiceId } = req.body;
+  // barbeiro cadastra para a própria agenda; valor, vencimento e pacote ficam com o admin
+  const barber = isBarber(req);
+  const barberId = barber ? req.user.id : req.body.barberId;
+  const price = barber ? undefined : req.body.price;
+  const dueDay = barber ? undefined : req.body.dueDay;
+  const cutsPerCycle = barber ? undefined : req.body.cutsPerCycle;
   if (!name) throw fail(400, 'Informe o nome do cliente.');
   if (!email && !phone) throw fail(400, 'Informe e-mail ou telefone (usado para o login do cliente).');
   if (email && (await one('select 1 from users where lower(email) = lower($1)', [email]))) throw fail(400, 'E-mail já cadastrado.');
@@ -252,7 +263,8 @@ app.post('/api/clients', ADMIN, wrap(async (req, res) => {
     return u.id;
   });
   await ensureMonth(currentMonth());
-  res.json(await getClient(id));
+  const created = await getClient(id);
+  res.json(barber ? { id: created.id, name: created.name } : created);
 }));
 
 app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
@@ -506,6 +518,38 @@ app.get('/api/me/overview', auth('client'), wrap(async (req, res) => {
     one(SETTINGS_SQL),
   ]);
   res.json({ client, ...data, history, settings });
+}));
+
+// ---------- ganhos do barbeiro (comissão sobre os cortes de assinatura que ele fez) ----------
+app.get('/api/me/earnings', STAFF, wrap(async (req, res) => {
+  const month = monthQ(req);
+  // admin pode consultar um barbeiro (?barberId=); barbeiro vê só o dele
+  const barberId = isBarber(req) ? req.user.id : (req.query.barberId || req.user.id);
+  const who = await one('select id, name, commission_percent from users where id = $1', [barberId]);
+  if (!who) throw fail(404, 'Barbeiro não encontrado.');
+  const pct = who.commissionPercent == null ? null : Number(who.commissionPercent);
+  const [y, m] = month.split('-').map(Number);
+  const first = `${month}-01`;
+  const last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+  const cuts = await q(
+    `select id, date, time, client_name, service_name, service_price from appointment_view
+      where barber_id = $1 and status = 'done' and date between $2::date and $3::date order by date, time`,
+    [barberId, first, last]
+  );
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const rows = cuts.map((c) => ({
+    id: c.id, date: c.date, time: c.time, clientName: c.clientName, serviceName: c.serviceName || 'Corte',
+    commission: pct == null || c.servicePrice == null ? null : r2((Number(c.servicePrice) * pct) / 100),
+  }));
+  const total = rows.reduce((acc, r) => acc + (r.commission || 0), 0);
+  const upcoming = await one(
+    `select count(*)::int as n from appointments where barber_id = $1 and status = 'scheduled' and date between $2::date and $3::date and date >= $4::date`,
+    [barberId, first, last, today()]
+  );
+  res.json({
+    month, name: who.name, commissionPercent: pct, cuts: rows.length, upcoming: upcoming.n,
+    earnings: pct == null ? null : r2(total), rows,
+  });
 }));
 
 // ---------- push ----------
