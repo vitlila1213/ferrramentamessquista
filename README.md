@@ -29,15 +29,11 @@ npm run dev
 
 App em http://localhost:5173 · API em http://localhost:3001
 
-### Acessos de demonstração
+### Acessos
 
-| Perfil | Login | Senha |
-|---|---|---|
-| Administrador | admin@mesquita.com | admin123 |
-| Colaborador | joao@mesquita.com | barbeiro123 |
-| Cliente | carlos@email.com | 1234 |
+Um banco novo (`npm run db:setup` num banco vazio) cria dados de demonstração com o administrador `admin@mesquita.com`. **Troque a senha do administrador no primeiro acesso** (Configurações › Alterar senha).
 
-Troque as senhas depois do primeiro acesso (Configurações › Alterar senha). Clientes cadastrados sem senha recebem `1234`. O cliente entra com e-mail **ou** telefone.
+Barbeiros são criados em **Equipe** (cada um com o próprio login). Clientes cadastrados sem senha recebem `1234`. O cliente entra com e-mail **ou** telefone.
 
 ## Deploy na Vercel
 
