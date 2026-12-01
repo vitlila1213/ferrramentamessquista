@@ -142,17 +142,28 @@ crud('services', { name: 'string', price: 'number', price_collaborator: 'number?
 crud('products', { name: 'string', price: 'number', stock: 'number' });
 
 // ---------- equipe ----------
-const USER_COLS = 'id, name, email, phone, role, active, created_at';
+const USER_COLS = 'id, name, email, phone, role, active, created_at, commission_percent';
+// comissão em % (0 a 100); vazio = sem comissão definida
+const parseCommission = (v) => {
+  if (v === undefined) return undefined;
+  if (v === null || v === '') return null;
+  const n = Number(String(v).replace(',', '.'));
+  if (!(n >= 0 && n <= 100)) throw fail(400, 'A comissão deve ser de 0 a 100%.');
+  return Math.round(n * 100) / 100;
+};
 app.get('/api/team', STAFF, wrap(async (req, res) => {
-  res.json(await q(`select ${USER_COLS} from users where role <> 'client' order by role, name`));
+  const rows = await q(`select ${USER_COLS} from users where role <> 'client' order by role, name`);
+  // só o admin vê as comissões
+  res.json(req.user.role === 'admin' ? rows : rows.map(({ commissionPercent, ...r }) => r));
 }));
 app.post('/api/team', ADMIN, wrap(async (req, res) => {
   const { name, email, phone, password, role } = req.body;
   if (!name || !email || !password) throw fail(400, 'Nome, e-mail e senha são obrigatórios.');
   if (await one('select 1 from users where lower(email) = lower($1)', [email])) throw fail(400, 'E-mail já cadastrado.');
   res.json(await one(
-    `insert into users (name, email, phone, role, password_hash) values ($1, lower($2), $3, $4, $5) returning ${USER_COLS}`,
-    [name, email, phone || '', role === 'admin' ? 'admin' : 'collaborator', hashPassword(password)]
+    `insert into users (name, email, phone, role, password_hash, commission_percent)
+     values ($1, lower($2), $3, $4, $5, $6) returning ${USER_COLS}`,
+    [name, email, phone || '', role === 'admin' ? 'admin' : 'collaborator', hashPassword(password), parseCommission(req.body.commissionPercent) ?? null]
   ));
 }));
 app.put('/api/team/:id', ADMIN, wrap(async (req, res) => {
@@ -160,13 +171,15 @@ app.put('/api/team/:id', ADMIN, wrap(async (req, res) => {
   if (!u) throw fail(404, 'Não encontrado.');
   const self = u.id === req.user.id;
   const { name, email, phone, password, role, active } = req.body;
+  const commission = parseCommission(req.body.commissionPercent);
   res.json(await one(
-    `update users set name = $2, email = lower($3), phone = $4, password_hash = $5, role = $6, active = $7
+    `update users set name = $2, email = lower($3), phone = $4, password_hash = $5, role = $6, active = $7, commission_percent = $8
       where id = $1 returning ${USER_COLS}`,
     [
       u.id, name || u.name, email || u.email, phone ?? u.phone, password ? hashPassword(password) : u.passwordHash,
       role && !self ? (role === 'admin' ? 'admin' : 'collaborator') : u.role,
       active !== undefined && !self ? !!active : u.active,
+      commission === undefined ? u.commissionPercent : commission,
     ]
   ));
 }));

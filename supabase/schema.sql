@@ -142,6 +142,9 @@ alter table services add column if not exists price_collaborator numeric(10,2);
 -- quantos cortes o cliente tem direito a cada ciclo (de um vencimento ao próximo); vazio = todos os da semana
 alter table subscriptions add column if not exists cuts_per_cycle smallint check (cuts_per_cycle between 1 and 8);
 
+-- ---------- v4: comissão do barbeiro (%) ----------
+alter table users add column if not exists commission_percent numeric(5,2) check (commission_percent between 0 and 100);
+
 create or replace view appointment_view with (security_invoker = true) as
 select a.*,
        c.name as client_name,

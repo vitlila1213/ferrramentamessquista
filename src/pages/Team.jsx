@@ -6,7 +6,10 @@ import { invalidateCatalog } from '../components/useCatalog.js';
 
 function MemberForm({ member, onClose, onSaved }) {
   const toast = useToast();
-  const [f, setF] = useState({ name: member?.name || '', email: member?.email || '', phone: member?.phone || '', password: '', role: member?.role || 'collaborator' });
+  const [f, setF] = useState({
+    name: member?.name || '', email: member?.email || '', phone: member?.phone || '', password: '',
+    role: member?.role || 'collaborator', commissionPercent: member?.commissionPercent ?? '',
+  });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const submit = async (e) => {
     e.preventDefault();
@@ -31,6 +34,24 @@ function MemberForm({ member, onClose, onSaved }) {
             <option value="admin">Administrador</option>
           </select>
         </Field>
+        <Field label="Comissão (%)">
+          <div style={{ position: 'relative' }}>
+            <input
+              className="input"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              max="100"
+              step="0.5"
+              placeholder="Ex.: 40"
+              value={f.commissionPercent}
+              onChange={set('commissionPercent')}
+              style={{ paddingRight: 34 }}
+            />
+            <span className="muted" style={{ position: 'absolute', right: 13, top: 12 }}>%</span>
+          </div>
+        </Field>
+        <p className="tiny muted full">Percentual que o barbeiro recebe sobre os serviços que ele faz. Só o administrador vê este campo.</p>
       </form>
     </Modal>
   );
@@ -60,7 +81,7 @@ export default function Team() {
         <button className="btn primary" onClick={() => setEdit({})}><Icon name="plus" />Novo colaborador</button>
       </div>
       <div className="alert blue small">
-        <b>Colaborador</b> vê a agenda, os clientes e registra os cortes (serviço e produtos). <b>Administrador</b> também realoca dias, cadastra clientes, catálogo, pagamentos e vê os relatórios.
+        <b>Colaborador</b> vê só a própria agenda, sem valores, e registra os cortes (serviço e produtos). <b>Administrador</b> também remarca, cadastra clientes, catálogo, pagamentos, comissões e vê os relatórios.
       </div>
       {error && <ErrorBox error={error} />}
       {loading && !data ? <Loading /> : (
@@ -73,6 +94,9 @@ export default function Team() {
                   <div className="ellipsis" style={{ fontWeight: 600 }}>{m.name}{m.id === user.id && ' (você)'}</div>
                   <div className="tiny muted ellipsis">{m.email} · {ROLE_LABEL[m.role]}</div>
                 </div>
+                {m.commissionPercent != null && (
+                  <span className="badge gold" title="Comissão">{String(m.commissionPercent).replace('.', ',')}%</span>
+                )}
                 <button className="btn ghost icon sm" onClick={() => setEdit(m)} aria-label="Editar"><Icon name="edit" /></button>
                 {m.id !== user.id && <button className="btn sm" onClick={() => toggle(m)}>{m.active === false ? 'Ativar' : 'Desativar'}</button>}
               </div>
