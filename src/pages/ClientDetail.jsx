@@ -71,6 +71,17 @@ export default function ClientDetail() {
             <div className="stat"><span className="label">Barbeiro</span><span style={{ fontWeight: 600 }}>{sub.barberName || '—'}</span></div>
           </div>
         )}
+        {sub && c.cycle && (
+          <div className="row wrap" style={{ marginTop: 14, gap: 10 }}>
+            <span className="badge gold">
+              {sub.cutsPerCycle ? `Pacote de ${sub.cutsPerCycle} cortes por ciclo` : 'Todos os cortes da semana'}
+            </span>
+            <span className="small muted">
+              Ciclo atual {dm(c.cycle.start)} a {dm(c.cycle.end)}: {c.cycle.used} usado{c.cycle.used === 1 ? '' : 's'}
+              {sub.cutsPerCycle ? ` de ${sub.cutsPerCycle}` : ''} · {c.cycle.remaining} agendado{c.cycle.remaining === 1 ? '' : 's'}
+            </span>
+          </div>
+        )}
         {sub && c.nextDue && (
           <div className={`alert ${c.nextDue.overdue ? 'red' : c.nextDue.daysLeft <= 7 ? '' : 'blue'}`} style={{ marginTop: 14 }}>
             {c.nextDue.overdue
@@ -105,7 +116,11 @@ export default function ClientDetail() {
             </div>
           </div>
           <div className="card">
-            <p className="small muted" style={{ marginBottom: 12 }}>Toque em uma semana para registrar o corte, escolher o serviço{isAdmin ? ' ou realocar o dia' : ''}.</p>
+            <div className="alert blue" style={{ marginBottom: 12 }}>
+              <b>Remarcar só uma semana:</b> toque na semana e use "Remarcar este corte" (dia e horário dentro da mesma semana).{' '}
+              <b>Mudar o dia fixo de toda semana:</b>{' '}
+              <button className="login-link" onClick={() => setEditing(true)}>editar o cliente</button> e trocar "Dia fixo da semana".
+            </div>
             <WeekCards weeks={md.data.weeks} onOpen={(a) => setOpen({ ...a, clientName: c.name, clientPhone: c.phone })} />
           </div>
         </>

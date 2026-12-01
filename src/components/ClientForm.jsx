@@ -20,6 +20,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
     barberId: sub?.barberId || '',
     defaultServiceId: sub?.defaultServiceId || '',
     startDate: sub?.startDate || todayISO(),
+    cutsPerCycle: sub?.cutsPerCycle ?? '',
     dueDay: sub?.dueDay || Math.min(Number((sub?.startDate || todayISO()).slice(8, 10)), 28),
     status: sub?.status || 'active',
   });
@@ -40,7 +41,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
           method: 'PUT',
           body: {
             name: f.name, email: f.email, phone: f.phone, password: f.password || undefined,
-            subscription: { planId: f.planId, price: f.price, weekday: Number(f.weekday), time: f.time, barberId: f.barberId, defaultServiceId: f.defaultServiceId, startDate: f.startDate, status: f.status, dueDay: Number(f.dueDay) },
+            subscription: { planId: f.planId, price: f.price, weekday: Number(f.weekday), time: f.time, barberId: f.barberId, defaultServiceId: f.defaultServiceId, startDate: f.startDate, status: f.status, dueDay: Number(f.dueDay), cutsPerCycle: f.cutsPerCycle },
           },
         });
       } else {
@@ -102,6 +103,12 @@ export default function ClientForm({ client, onClose, onSaved }) {
               {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>Dia {d}</option>)}
             </select>
           </Field>
+          <Field label="Cortes por ciclo (de um vencimento ao próximo)">
+            <select className="input" value={f.cutsPerCycle} onChange={set('cutsPerCycle')}>
+              <option value="">Todos da semana (4 ou 5, conforme o mês)</option>
+              {[1, 2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>Pacote de {n} corte{n > 1 ? 's' : ''}</option>)}
+            </select>
+          </Field>
           <Field label="Horário"><TimeSelect value={f.time} onChange={(time) => setF({ ...f, time })} required /></Field>
           <Field label="Barbeiro preferido">
             <select className="input" value={f.barberId} onChange={set('barberId')}>
@@ -126,6 +133,12 @@ export default function ClientForm({ client, onClose, onSaved }) {
             </Field>
           )}
         </div>
+        {f.cutsPerCycle !== '' && (
+          <div className="alert">
+            Pacote de {f.cutsPerCycle} corte{Number(f.cutsPerCycle) > 1 ? 's' : ''} por ciclo: cada ciclo começa no dia {f.dueDay} (vencimento) e vai até a véspera do próximo vencimento.
+            Os cortes são agendados semana a semana até completar o pacote; semanas além disso ficam livres até a renovação. Faltas contam como corte usado.
+          </div>
+        )}
         {weekdayChanged && <div className="alert blue">Os próximos cortes ainda não realizados serão movidos para {WEEKDAYS[f.weekday]} na mesma semana.</div>}
         {client && f.status === 'canceled' && sub?.status !== 'canceled' && <div className="alert red">Cancelar remove os cortes futuros. O histórico é mantido.</div>}
       </form>

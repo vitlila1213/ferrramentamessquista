@@ -23,6 +23,9 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const activeProducts = products.filter((p) => p.active);
   const productsTotal = items.reduce((s, it) => s + (products.find((p) => p.id === it.productId)?.price || 0) * it.qty, 0);
   const t = todayISO();
+  // valor do serviço conforme quem faz: ADM ou colaborador
+  const barberRole = barbers.find((b) => b.id === barberId)?.role;
+  const servicePrice = (s) => (barberRole === 'collaborator' && s.priceCollaborator != null ? s.priceCollaborator : s.price);
 
   const saveBase = async () => {
     const body = { serviceId, notes };
@@ -88,7 +91,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
       {isAdmin && !isDone && (
         <div className="card" style={{ background: 'var(--surface-2)' }}>
-          <h3 style={{ marginBottom: 10 }}>Realocar dia</h3>
+          <h3 style={{ marginBottom: 10 }}>Remarcar este corte</h3>
           <div className="form-grid">
             <Field label="Nova data (mesma semana)">
               <select className="input" value={date} onChange={(e) => setDate(e.target.value)}>
@@ -101,7 +104,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
               <TimeSelect value={time} onChange={setTime} />
             </Field>
           </div>
-          <p className="tiny muted" style={{ marginTop: 8 }}>O cliente precisa cortar 1 vez em cada semana — só é possível mover dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}.</p>
+          <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))} (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes.</p>
         </div>
       )}
 
@@ -109,7 +112,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
         <Field label="Serviço">
           <select className="input" value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
             <option value="">Selecione…</option>
-            {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}{isAdmin ? ` · ${money(s.price)}` : ''}</option>)}
+            {activeServices.map((s) => <option key={s.id} value={s.id}>{s.name}{isAdmin ? ` · ${money(servicePrice(s))}` : ''}</option>)}
           </select>
         </Field>
         {isAdmin && (

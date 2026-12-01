@@ -11,8 +11,14 @@ const KINDS = {
   },
   services: {
     title: 'Serviços', single: 'serviço',
-    fields: [['name', 'Nome', 'text'], ['price', 'Preço avulso (R$)', 'number'], ['duration', 'Duração (min)', 'number']],
-    sub: (x) => `${x.duration || 0} min`, value: (x) => money(x.price),
+    fields: [
+      ['name', 'Nome', 'text'],
+      ['price', 'Valor quando o ADM faz (R$)', 'number'],
+      ['priceCollaborator', 'Valor quando um colaborador faz (R$) — vazio = mesmo valor', 'number'],
+      ['duration', 'Duração (min)', 'number'],
+    ],
+    sub: (x) => `${x.duration || 0} min${x.priceCollaborator != null && x.priceCollaborator !== x.price ? ` · colaborador ${money(x.priceCollaborator)}` : ''}`,
+    value: (x) => (x.priceCollaborator != null && x.priceCollaborator !== x.price ? `ADM ${money(x.price)}` : money(x.price)),
   },
   products: {
     title: 'Produtos', single: 'produto',
@@ -42,7 +48,7 @@ function ItemForm({ kind, item, onClose, onSaved }) {
       <form id="item-form" className="stack" onSubmit={submit}>
         {k.fields.map(([n, label, type]) => (
           <Field key={n} label={label}>
-            <input className="input" type={type} step={type === 'number' ? '0.01' : undefined} value={f[n]} onChange={(e) => setF({ ...f, [n]: e.target.value })} required={n === 'name'} />
+            <input className="input" type={type} step={type === 'number' ? '0.01' : undefined} value={f[n] ?? ''} onChange={(e) => setF({ ...f, [n]: e.target.value })} required={n === 'name'} />
           </Field>
         ))}
       </form>

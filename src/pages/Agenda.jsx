@@ -65,6 +65,12 @@ export default function Agenda() {
         )}
       </div>
 
+      <p className="tiny muted" style={{ margin: '-4px 2px 0' }}>
+        {isBarber
+          ? 'Toque num corte para registrar o serviço, os produtos ou a falta.'
+          : 'Toque num corte para registrar, escolher o serviço ou remarcar o dia (dentro da mesma semana).'}
+      </p>
+
       {view === 'day' && (
         <div className="daystrip">
           {days.map((d) => {

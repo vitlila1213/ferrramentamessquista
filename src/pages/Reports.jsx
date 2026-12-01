@@ -127,7 +127,7 @@ function WeekReport() {
           <div className="card pad-0 table-wrap hide-mobile">
             <table className="table">
               <thead>
-                <tr><th>Dia</th><th>Cliente</th><th>Plano</th><th>Situação</th><th>Serviço</th><th>Barbeiro</th><th className="right">Produtos</th><th>Mensalidade</th></tr>
+                <tr><th>Dia</th><th>Cliente</th><th>Plano</th><th>Situação</th><th>Serviço</th><th className="right">Valor serviço</th><th>Barbeiro</th><th className="right">Produtos</th><th>Mensalidade</th></tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
@@ -137,12 +137,13 @@ function WeekReport() {
                     <td>{r.planName}</td>
                     <td><span className={`badge ${SITUATION[r.situation].cls}`}>{SITUATION[r.situation].label}</span></td>
                     <td>{r.serviceName || '—'}</td>
+                    <td className="right num nowrap">{r.servicePrice != null && r.serviceName ? money(r.servicePrice) : '—'}</td>
                     <td>{r.barberName || '—'}</td>
                     <td className="right num nowrap">{Number(r.productsTotal) ? money(r.productsTotal) : '—'}</td>
                     <td><PayBadge status={r.paymentStatus} /></td>
                   </tr>
                 ))}
-                {rows.length === 0 && <tr><td colSpan={8} className="empty">Nenhum corte nesta semana.</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={9} className="empty">Nenhum corte nesta semana.</td></tr>}
               </tbody>
             </table>
           </div>

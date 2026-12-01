@@ -136,6 +136,12 @@ create table if not exists notification_log (
   sent_at timestamptz not null default now()
 );
 
+-- ---------- v3: preço do serviço por quem faz, cortes por ciclo ----------
+-- price = valor quando o ADM faz; price_collaborator = valor quando um colaborador faz (vazio = mesmo valor)
+alter table services add column if not exists price_collaborator numeric(10,2);
+-- quantos cortes o cliente tem direito a cada ciclo (de um vencimento ao próximo); vazio = todos os da semana
+alter table subscriptions add column if not exists cuts_per_cycle smallint check (cuts_per_cycle between 1 and 8);
+
 create or replace view appointment_view with (security_invoker = true) as
 select a.*,
        c.name as client_name,
@@ -143,7 +149,10 @@ select a.*,
        s.name as service_name,
        b.name as barber_name,
        coalesce(p.total, 0) as products_total,
-       coalesce(p.items, '[]'::json) as products
+       coalesce(p.items, '[]'::json) as products,
+       -- valor do serviço conforme quem faz (ADM ou colaborador)
+       case when b.role = 'collaborator' then coalesce(s.price_collaborator, s.price) else s.price end as service_price,
+       b.role as barber_role
 from appointments a
 join users c on c.id = a.client_id
 left join services s on s.id = a.service_id

@@ -5,7 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
-  weekKey, addDays, clientHistory,
+  weekKey, addDays, clientHistory, enforceCycleLimit,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -95,31 +95,36 @@ const assertOpenWeekday = async (wd) => {
 const isBarber = (req) => req.user?.role === 'collaborator';
 const stripMoney = (a) => {
   if (!a) return a;
-  const { productsTotal, ...rest } = a;
+  const { productsTotal, servicePrice, ...rest } = a;
   return { ...rest, products: (a.products || []).map(({ price, ...p }) => p) };
 };
 
 // ---------- catálogo: planos, serviços, produtos ----------
+// campos: coluna -> 'string' | 'number' | 'number?' (vazio = nulo). No corpo da requisição o nome vem em camelCase.
 function crud(table, fields) {
   const cols = Object.keys(fields);
-  const val = (f, v) => (fields[f] === 'number' ? Number(v || 0) : String(v ?? ''));
+  const key = (c) => c.replace(/_([a-z])/g, (_, ch) => ch.toUpperCase());
+  const val = (f, v) => {
+    if (fields[f] === 'number?') return v === '' || v === null || v === undefined ? null : Number(v);
+    return fields[f] === 'number' ? Number(v || 0) : String(v ?? '');
+  };
   app.get(`/api/${table}`, ANY, wrap(async (req, res) => {
     const rows = await q(`select * from ${table} order by name`);
     // barbeiro e cliente não veem valores
-    res.json(req.user.role === 'admin' ? rows : rows.map(({ price, ...r }) => r));
+    res.json(req.user.role === 'admin' ? rows : rows.map(({ price, priceCollaborator, ...r }) => r));
   }));
   app.post(`/api/${table}`, ADMIN, wrap(async (req, res) => {
     if (!req.body.name) throw fail(400, 'Informe o nome.');
     const row = await one(
       `insert into ${table} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')}) returning *`,
-      cols.map((f) => val(f, req.body[f]))
+      cols.map((f) => val(f, req.body[key(f)]))
     );
     res.json(row);
   }));
   app.put(`/api/${table}/:id`, ADMIN, wrap(async (req, res) => {
     const sets = [];
     const params = [];
-    for (const f of cols) if (req.body[f] !== undefined) { params.push(val(f, req.body[f])); sets.push(`${f} = $${params.length}`); }
+    for (const f of cols) if (req.body[key(f)] !== undefined) { params.push(val(f, req.body[key(f)])); sets.push(`${f} = $${params.length}`); }
     if (req.body.active !== undefined) { params.push(!!req.body.active); sets.push(`active = $${params.length}`); }
     if (!sets.length) throw fail(400, 'Nada para atualizar.');
     params.push(req.params.id);
@@ -133,7 +138,7 @@ function crud(table, fields) {
   }));
 }
 crud('plans', { name: 'string', price: 'number', description: 'string' });
-crud('services', { name: 'string', price: 'number', duration: 'number' });
+crud('services', { name: 'string', price: 'number', price_collaborator: 'number?', duration: 'number' });
 crud('products', { name: 'string', price: 'number', stock: 'number' });
 
 // ---------- equipe ----------
@@ -193,6 +198,14 @@ const parseDueDay = (v, startDate) => {
   return n;
 };
 
+// cortes por ciclo: vazio = todos os da semana; senão 1 a 8 (ex.: pacote de 4 cortes)
+const parseCuts = (v) => {
+  if (v === undefined || v === null || v === '' || v === 'all') return null;
+  const n = Number(v);
+  if (!(n >= 1 && n <= 8)) throw fail(400, 'Cortes por ciclo: escolha de 1 a 8, ou todos os da semana.');
+  return n;
+};
+
 async function validateSub(body) {
   const plan = body.planId ? await one('select * from plans where id = $1', [body.planId]) : null;
   if (!plan) throw fail(400, 'Escolha um plano de assinatura.');
@@ -205,22 +218,23 @@ async function validateSub(body) {
 const emptyToNull = (v) => (v === '' || v === undefined ? null : v);
 
 app.post('/api/clients', ADMIN, wrap(async (req, res) => {
-  const { name, email, phone, password, weekday, time, barberId, startDate, price, defaultServiceId, dueDay } = req.body;
+  const { name, email, phone, password, weekday, time, barberId, startDate, price, defaultServiceId, dueDay, cutsPerCycle } = req.body;
   if (!name) throw fail(400, 'Informe o nome do cliente.');
   if (!email && !phone) throw fail(400, 'Informe e-mail ou telefone (usado para o login do cliente).');
   if (email && (await one('select 1 from users where lower(email) = lower($1)', [email]))) throw fail(400, 'E-mail já cadastrado.');
   const plan = await validateSub(req.body);
   const due = parseDueDay(dueDay, startDate);
+  const cuts = parseCuts(cutsPerCycle);
   const id = await tx(async (c) => {
     const u = await one(
       `insert into users (name, email, phone, role, password_hash) values ($1, lower($2), $3, 'client', $4) returning id`,
       [name, email || '', phone || '', hashPassword(password || '1234')], c
     );
     await q(
-      `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [u.id, plan.id, price !== undefined && price !== '' ? Number(price) : plan.price, Number(weekday), time,
-        emptyToNull(barberId), emptyToNull(defaultServiceId), isDate(startDate) ? startDate : today(), due], c
+        emptyToNull(barberId), emptyToNull(defaultServiceId), isDate(startDate) ? startDate : today(), due, cuts], c
     );
     return u.id;
   });
@@ -247,11 +261,11 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     if (!sub) {
       const plan = await validateSub(b);
       await q(
-        `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [c.id, plan.id, b.price !== undefined && b.price !== '' ? Number(b.price) : plan.price, Number(b.weekday), b.time,
           emptyToNull(b.barberId), emptyToNull(b.defaultServiceId), isDate(b.startDate) ? b.startDate : today(),
-          parseDueDay(b.dueDay, b.startDate)], cl
+          parseDueDay(b.dueDay, b.startDate), parseCuts(b.cutsPerCycle)], cl
       );
       return;
     }
@@ -268,6 +282,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
       next.weekday = Number(b.weekday);
     }
     if (b.dueDay !== undefined && b.dueDay !== '') next.dueDay = parseDueDay(b.dueDay);
+    if (b.cutsPerCycle !== undefined) next.cutsPerCycle = parseCuts(b.cutsPerCycle);
     if (b.time && b.time !== sub.time) { if (!isTime(b.time)) throw fail(400, SLOT_MSG); next.time = b.time; }
     if (b.barberId !== undefined) next.barberId = emptyToNull(b.barberId);
     if (b.defaultServiceId !== undefined) next.defaultServiceId = emptyToNull(b.defaultServiceId);
@@ -276,9 +291,9 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
 
     await q(
       `update subscriptions set plan_id = $2, price = $3, weekday = $4, time = $5, barber_id = $6, default_service_id = $7,
-              status = $8, end_date = $9, due_day = $10 where id = $1`,
+              status = $8, end_date = $9, due_day = $10, cuts_per_cycle = $11 where id = $1`,
       [sub.id, next.planId, next.price, next.weekday, next.time, next.barberId, next.defaultServiceId, next.status, next.endDate,
-        next.dueDay], cl
+        next.dueDay, next.cutsPerCycle], cl
     );
     if (next.status === 'canceled' && sub.status !== 'canceled') {
       await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date > $2`, [sub.id, today()], cl);
@@ -287,6 +302,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     } else if (Number(next.weekday) !== Number(sub.weekday) || next.time !== sub.time) {
       await applyWeekdayChange(next, cl);
     }
+    if (next.cutsPerCycle !== sub.cutsPerCycle || next.dueDay !== sub.dueDay) await enforceCycleLimit(sub.id, cl);
   });
   await ensureMonth(currentMonth());
   res.json(await getClient(c.id));

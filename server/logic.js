@@ -40,12 +40,14 @@ export const httpError = (status, message) => Object.assign(new Error(message), 
 // ---------- geração automática ----------
 /** Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo. */
 export async function ensureAppointments(from, to, client) {
+  // assinaturas sem limite de cortes: todos os da semana
   await q(
     `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
      select s.client_id, s.id, d::date, s.time, date_trunc('week', d)::date, s.default_service_id, s.barber_id
        from subscriptions s
        cross join generate_series($1::date, $2::date, interval '1 day') d
       where s.status <> 'paused'
+        and s.cuts_per_cycle is null
         and extract(dow from d) = s.weekday
         and d::date >= s.start_date
         and (s.end_date is null or d::date <= s.end_date)
@@ -53,6 +55,93 @@ export async function ensureAppointments(from, to, client) {
     [from, to],
     client
   );
+  await ensureLimitedAppointments(from, to, client);
+}
+
+// ---------- ciclos (de um vencimento ao próximo) ----------
+/** Início do ciclo que contém a data: o último dia de vencimento até ela. */
+export function cycleStart(date, dueDay) {
+  const m = date.slice(0, 7);
+  const d = dueDate(m, dueDay);
+  return date >= d ? d : dueDate(shiftMonth(m, -1), dueDay);
+}
+export const cycleEnd = (start, dueDay) => addDays(dueDate(shiftMonth(start.slice(0, 7), 1), dueDay), -1);
+
+/** Assinaturas com pacote (ex.: 4 cortes por ciclo): gera semana a semana até completar o pacote do ciclo. */
+async function ensureLimitedAppointments(from, to, client) {
+  const subs = await q(
+    `select * from subscriptions where status <> 'paused' and cuts_per_cycle is not null
+        and start_date <= $2::date and (end_date is null or end_date >= $1::date)`,
+    [from, to],
+    client
+  );
+  for (const s of subs) {
+    const winFrom = cycleStart(from > s.startDate ? from : s.startDate, s.dueDay);
+    const winTo = cycleEnd(cycleStart(to, s.dueDay), s.dueDay);
+    const existing = await q(
+      'select date, week_key from appointments where subscription_id = $1 and date between $2::date and $3::date',
+      [s.id, addDays(winFrom, -6), addDays(winTo, 6)],
+      client
+    );
+    const start = from > s.startDate ? from : s.startDate;
+    const end = s.endDate && s.endDate < to ? s.endDate : to;
+    for (let d = start; d <= end; d = addDays(d, 1)) {
+      if (weekday(d) !== Number(s.weekday)) continue;
+      const wk = weekKey(d);
+      if (existing.some((a) => a.weekKey === wk)) continue;
+      const cs = cycleStart(d, s.dueDay);
+      const used = existing.filter((a) => cycleStart(a.date, s.dueDay) === cs).length;
+      if (used >= s.cutsPerCycle) continue; // pacote do ciclo completo
+      await q(
+        `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
+         values ($1, $2, $3, $4, $5, $6, $7) on conflict (subscription_id, week_key) do nothing`,
+        [s.clientId, s.id, d, s.time, wk, s.defaultServiceId, s.barberId],
+        client
+      );
+      existing.push({ date: d, weekKey: wk });
+    }
+  }
+}
+
+/** Depois de mudar o pacote/vencimento: tira cortes futuros que passam do limite do ciclo. */
+export async function enforceCycleLimit(subId, client) {
+  const s = await one('select * from subscriptions where id = $1', [subId], client);
+  if (!s || !s.cutsPerCycle) return;
+  const t = today();
+  const appts = await q(
+    `select id, date, status from appointments where subscription_id = $1 and date >= $2::date order by date`,
+    [s.id, cycleStart(t, s.dueDay)],
+    client
+  );
+  const byCycle = new Map();
+  for (const a of appts) {
+    const cs = cycleStart(a.date, s.dueDay);
+    byCycle.set(cs, [...(byCycle.get(cs) || []), a]);
+  }
+  for (const list of byCycle.values()) {
+    let extra = list.length - s.cutsPerCycle;
+    for (let i = list.length - 1; i >= 0 && extra > 0; i--) {
+      const a = list[i];
+      if (a.status === 'scheduled' && a.date >= t) {
+        await q('delete from appointments where id = $1', [a.id], client);
+        extra--;
+      }
+    }
+  }
+}
+
+/** Uso do ciclo atual: quantos cortes já foram usados do pacote. */
+export async function cycleInfo(sub) {
+  if (!sub) return null;
+  const t = today();
+  const start = cycleStart(t, sub.dueDay);
+  const end = cycleEnd(start, sub.dueDay);
+  const rows = await q(
+    `select status, date from appointments where subscription_id = $1 and date between $2::date and $3::date`,
+    [sub.id, start, end]
+  );
+  const used = rows.filter((r) => r.status !== 'scheduled' || r.date < t).length;
+  return { start, end, limit: sub.cutsPerCycle || null, total: rows.length, used, remaining: rows.length - used };
 }
 
 /** Cria a cobrança mensal (pendente) de cada assinatura ativa no(s) mês(es). Uma única consulta. */
@@ -113,7 +202,7 @@ const CLIENT_SQL = `
   select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at,
          exists (select 1 from push_subscriptions ps where ps.user_id = u.id) as push_enabled,
          (select row_to_json(x) from (
-            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay",
+            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay", s.cuts_per_cycle as "cutsPerCycle",
                    s.default_service_id as "defaultServiceId", s.start_date as "startDate", s.end_date as "endDate",
                    s.status, coalesce(p.name, '') as "planName", coalesce(b.name, '') as "barberName"
               from subscriptions s
@@ -136,7 +225,10 @@ export async function listClients() {
 }
 export async function getClient(id) {
   const c = await one(`${CLIENT_SQL} and u.id = $3`, [today(), currentMonth(), id]);
-  if (c?.subscription) c.nextDue = await nextDueFor(c.subscription);
+  if (c?.subscription) {
+    c.nextDue = await nextDueFor(c.subscription);
+    c.cycle = await cycleInfo(c.subscription);
+  }
   return c;
 }
 
