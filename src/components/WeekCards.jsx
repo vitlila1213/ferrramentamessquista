@@ -19,6 +19,11 @@ export default function WeekCards({ weeks, onOpen }) {
             {a ? (
               <>
                 <span className="day">{wdShort(a.date)}, {dm(a.date)} · {a.time}</span>
+                {a.pkg && (
+                  <span className={`tiny ${a.pkg.pos === 1 && a.pkg.no > 1 ? 'gold' : 'muted'}`} style={{ fontWeight: 600 }}>
+                    Pacote {a.pkg.no} · corte {a.pkg.pos} de {a.pkg.size}{a.pkg.pos === 1 && a.pkg.no > 1 ? ' · renovação' : ''}
+                  </span>
+                )}
                 <span className="tiny muted ellipsis">
                   <Icon name="scissors" size={12} /> {a.serviceName || 'Serviço a definir'}{a.barberName ? ` · ${a.barberName}` : ''}
                 </span>

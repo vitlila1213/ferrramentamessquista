@@ -71,7 +71,7 @@ function DueCard({ due, onPaid }) {
     setBusy(d.clientId + d.month);
     try {
       if (d.paymentId) await api(`/payments/${d.paymentId}`, { method: 'POST', body: { status: 'paid', method: 'pix' } });
-      else await api('/payments/renew', { method: 'POST', body: { clientId: d.clientId, month: d.month, method: 'pix' } });
+      else await api('/payments/renew', { method: 'POST', body: { clientId: d.clientId, month: d.month, packageNo: d.packageNo, dueDate: d.dueDate, method: 'pix' } });
       toast(`Renovação de ${d.name} registrada ✔`);
       onPaid();
     } catch (e) { toast(e.message, 'error'); } finally { setBusy(null); }
@@ -94,7 +94,7 @@ function DueCard({ due, onPaid }) {
               <div className="grow">
                 <Link to={`/clientes/${d.clientId}`} style={{ fontWeight: 600 }}>{d.name}</Link>
                 <div className={`tiny ${d.overdue ? 'red' : d.daysLeft <= 1 ? 'gold' : 'muted'}`}>
-                  {d.planName} · {money(d.amount)} · {dueText(d)}
+                  {d.planName}{d.package ? ` · pacote ${d.packageNo}` : ''} · {money(d.amount)} · {dueText(d)}
                 </div>
               </div>
               {wa && <a className="btn sm" href={wa} target="_blank" rel="noreferrer" title="Lembrar pelo WhatsApp">WhatsApp</a>}

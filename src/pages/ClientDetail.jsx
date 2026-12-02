@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, apptStatus, currentMonth, dateLong, dm, money, monthLabel, STATUS, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { Avatar, ErrorBox, Icon, Loading, MonthPicker, PayBadge, SubBadge, useLoad, useToast } from '../ui.jsx';
+import { Avatar, ErrorBox, Field, Icon, Loading, Modal, MonthPicker, PayBadge, SubBadge, useLoad, useToast } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
@@ -21,6 +21,16 @@ export default function ClientDetail() {
   const [open, setOpen] = useState(null);
 
   const reloadAll = () => { client.reload(); md.reload(); hist.reload(); };
+  const navigate = useNavigate();
+  const [deleting, setDeleting] = useState(false);
+  const [confirmName, setConfirmName] = useState('');
+  const removeClient = async () => {
+    try {
+      await api(`/clients/${id}`, { method: 'DELETE' });
+      toast(`${client.data.name.trim()} foi apagado`);
+      navigate('/clientes');
+    } catch (e) { toast(e.message, 'error'); }
+  };
   const c = client.data;
   const sub = c?.subscription;
 
@@ -61,6 +71,7 @@ export default function ClientDetail() {
           <div className="row">
             {wa && <a className="btn" href={`https://wa.me/55${wa}`} target="_blank" rel="noreferrer">WhatsApp</a>}
             {isAdmin && <button className="btn primary" onClick={() => setEditing(true)}><Icon name="edit" />Editar</button>}
+            {isAdmin && <button className="btn danger" onClick={() => setDeleting(true)}>Apagar</button>}
           </div>
         </div>
         {sub && (
@@ -71,15 +82,19 @@ export default function ClientDetail() {
             <div className="stat"><span className="label">Barbeiro</span><span style={{ fontWeight: 600 }}>{sub.barberName || '—'}</span></div>
           </div>
         )}
-        {sub && c.cycle && (
+        {sub && (
           <div className="row wrap" style={{ marginTop: 14, gap: 10 }}>
             <span className="badge gold">
-              {sub.cutsPerCycle ? `Pacote de ${sub.cutsPerCycle} cortes por ciclo` : 'Todos os cortes da semana'}
+              {sub.billingMode === 'package' ? `Pacote de ${sub.cutsPerCycle} cortes` : `Paga todo dia ${sub.dueDay}`}
             </span>
-            <span className="small muted">
-              Ciclo atual {dm(c.cycle.start)} a {dm(c.cycle.end)}: {c.cycle.used} usado{c.cycle.used === 1 ? '' : 's'}
-              {sub.cutsPerCycle ? ` de ${sub.cutsPerCycle}` : ''} · {c.cycle.remaining} agendado{c.cycle.remaining === 1 ? '' : 's'}
-            </span>
+            {sub.billingMode === 'package' && c.cycle && (
+              <span className="small muted">
+                Pacote {c.cycle.no}: {c.cycle.used} de {c.cycle.size} cortes usados
+                {c.cycle.lastCut ? ` · último corte em ${dm(c.cycle.lastCut)}` : ''}
+                {c.cycle.nextRenewal ? ` · renova em ${dm(c.cycle.nextRenewal)}` : ''}
+              </span>
+            )}
+            <span className="small muted">Início {dm(sub.startDate)}</span>
           </div>
         )}
         {sub && c.nextDue && (
@@ -105,7 +120,7 @@ export default function ClientDetail() {
             <div className="card stat"><span className="label">Faltas / sem baixa</span><span className="value red">{count('missed') + count('late')}</span></div>
             <div className="card stat">
               <span className="label">Mensalidade {monthLabel(month).split(' ')[0]}</span>
-              <div className="row between">
+              <div className="row between wrap" style={{ gap: 8 }}>
                 {md.data.payment ? <PayBadge status={md.data.payment.status} /> : <span className="small faint">Sem cobrança</span>}
                 {isAdmin && md.data.payment && (
                   <button className={`btn sm ${md.data.payment.status === 'paid' ? '' : 'success'}`} onClick={togglePay}>
@@ -171,6 +186,27 @@ export default function ClientDetail() {
             ))}
           </div>
         </div>
+      )}
+
+      {deleting && (
+        <Modal
+          title="Apagar cliente"
+          onClose={() => { setDeleting(false); setConfirmName(''); }}
+          footer={(
+            <>
+              <button className="btn" onClick={() => { setDeleting(false); setConfirmName(''); }}>Cancelar</button>
+              <button className="btn danger" disabled={confirmName.trim().toLowerCase() !== c.name.trim().toLowerCase()} onClick={removeClient}>Apagar para sempre</button>
+            </>
+          )}
+        >
+          <div className="alert red">
+            Isto apaga <b>{c.name.trim()}</b> com a assinatura, todos os cortes (agendados e o histórico) e os pagamentos. <b>Não dá para desfazer.</b>
+          </div>
+          <p className="small muted">Se o cliente só parou de vir, prefira <b>Editar › Situação › Cancelada</b>: tira os próximos cortes e mantém o histórico.</p>
+          <Field label={`Para confirmar, digite o nome: ${c.name.trim()}`}>
+            <input className="input" value={confirmName} onChange={(e) => setConfirmName(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+          </Field>
+        </Modal>
       )}
 
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}

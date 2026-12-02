@@ -68,16 +68,16 @@ export default function ClientHome() {
                 : `Sua assinatura vence ${client.nextDue.daysLeft === 0 ? 'hoje' : `em ${client.nextDue.daysLeft} dia${client.nextDue.daysLeft > 1 ? 's' : ''} (${dm(client.nextDue.dueDate)})`}. Renove para garantir seus cortes da semana ✂️`}
             </div>
           )}
-          {client.cycle && sub.cutsPerCycle && (
+          {client.cycle && sub.billingMode === 'package' && (
             <div style={{ marginTop: 12 }}>
               <div className="row between small">
-                <span>Seu pacote: <b>{client.cycle.used} de {sub.cutsPerCycle}</b> cortes usados</span>
-                <span className="muted">ciclo até {dm(client.cycle.end)}</span>
+                <span>Seu pacote: <b>{client.cycle.used} de {client.cycle.size}</b> cortes usados</span>
+                {client.cycle.nextRenewal && <span className="muted">renova em {dm(client.cycle.nextRenewal)}</span>}
               </div>
-              <div className="progress" style={{ marginTop: 6 }}><div style={{ width: `${Math.min(100, (client.cycle.used / sub.cutsPerCycle) * 100)}%` }} /></div>
+              <div className="progress" style={{ marginTop: 6 }}><div style={{ width: `${Math.min(100, (client.cycle.used / client.cycle.size) * 100)}%` }} /></div>
             </div>
           )}
-          {sub.dueDay && <div className="tiny faint" style={{ marginTop: 8 }}>Vencimento todo dia {sub.dueDay}.</div>}
+          {sub.billingMode !== 'package' && sub.dueDay && <div className="tiny faint" style={{ marginTop: 8 }}>Vencimento todo dia {sub.dueDay}.</div>}
         </div>
       )}
 
