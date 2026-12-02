@@ -222,7 +222,7 @@ function MonthReport() {
                 <tr>
                   <th>Cliente</th><th>Plano</th><th>Dia fixo</th><th className="right">Valor</th>
                   <th className="right">Cortes</th><th className="right">Foi</th><th className="right">Faltas</th><th className="right">A fazer</th>
-                  <th className="right">Freq.</th><th>Dias que foi</th><th className="right">Produtos</th><th>Pagamento</th>
+                  <th className="right">Freq.</th><th>Dias que foi</th><th>Serviços feitos</th><th className="right">Produtos</th><th>Pagamento</th>
                 </tr>
               </thead>
               <tbody>
@@ -238,6 +238,7 @@ function MonthReport() {
                     <td className="right num">{r.upcoming}</td>
                     <td className="right num">{r.attendance ?? '—'}{r.attendance != null && '%'}</td>
                     <td className="small muted">{r.datesDone.map(dm).join(', ') || '—'}</td>
+                    <td className="small">{Object.entries(r.servicesUsed).map(([k, v]) => `${k} ×${v}`).join(', ') || '—'}</td>
                     <td className="right num nowrap">{r.productsTotal ? money(r.productsTotal) : '—'}</td>
                     <td className="nowrap">
                       <button className="btn ghost sm" onClick={() => togglePay(r)} title="Alternar pago/pendente" disabled={!r.paymentId}>
@@ -246,14 +247,14 @@ function MonthReport() {
                     </td>
                   </tr>
                 ))}
-                {rows.length === 0 && <tr><td colSpan={12} className="empty">Nenhum cliente neste mês.</td></tr>}
+                {rows.length === 0 && <tr><td colSpan={13} className="empty">Nenhum cliente neste mês.</td></tr>}
               </tbody>
               <tfoot>
                 <tr>
                   <td>Total ({t.clients})</td><td /><td />
                   <td className="right num nowrap">{money(t.expected)}</td>
                   <td className="right num">{t.weeks}</td><td className="right num">{t.done}</td><td className="right num">{t.missed}</td><td className="right num">{t.upcoming}</td>
-                  <td className="right num">{t.attendance ?? '—'}{t.attendance != null && '%'}</td><td />
+                  <td className="right num">{t.attendance ?? '—'}{t.attendance != null && '%'}</td><td /><td />
                   <td className="right num nowrap">{money(t.productsTotal)}</td>
                   <td className="nowrap">{money(t.paid)}</td>
                 </tr>
@@ -277,6 +278,7 @@ function MonthReport() {
                   <div><div className="num" style={{ fontWeight: 700 }}>{r.attendance ?? '—'}{r.attendance != null && '%'}</div><div className="tiny muted">Freq.</div></div>
                 </div>
                 {r.datesDone.length > 0 && <div className="tiny muted" style={{ marginTop: 8 }}>Foi em: {r.datesDone.map(dm).join(', ')}</div>}
+                {Object.keys(r.servicesUsed).length > 0 && <div className="tiny muted">Serviços: {Object.entries(r.servicesUsed).map(([k, v]) => `${k} ×${v}`).join(', ')}</div>}
                 {r.productsTotal > 0 && <div className="tiny muted">Produtos: {money(r.productsTotal)}</div>}
               </div>
             ))}

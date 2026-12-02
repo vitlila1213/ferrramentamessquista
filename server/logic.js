@@ -39,7 +39,7 @@ export const httpError = (status, message) => Object.assign(new Error(message), 
 
 // ---------- geração automática ----------
 /** Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo. */
-export async function ensureAppointments(from, to, client) {
+export async function ensureAppointments(from, to, client, subId = null) {
   await q(
     `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
      select s.client_id, s.id, d::date, s.time, date_trunc('week', d)::date, s.default_service_id, s.barber_id
@@ -49,10 +49,40 @@ export async function ensureAppointments(from, to, client) {
         and extract(dow from d) = s.weekday
         and d::date >= s.start_date
         and (s.end_date is null or d::date <= s.end_date)
+        and ($3::uuid is null or s.id = $3)
      on conflict (subscription_id, week_key) do nothing`,
-    [from, to],
+    [from, to, subId],
     client
   );
+}
+
+/**
+ * Início no passado (cliente que já começou antes do cadastro): cria os cortes desde o início.
+ * Os cortes criados com data já passada entram como realizados, porque o cliente já os fez.
+ * Refaz as cobranças desde o mês de início. Devolve quantos cortes passados foram criados.
+ */
+export async function backfillFromStart(subId) {
+  const s = await one('select * from subscriptions where id = $1', [subId]);
+  if (!s) return 0;
+  const t = today();
+  let created = 0;
+  if (s.startDate < t) {
+    const before = new Set((await q('select id from appointments where subscription_id = $1', [s.id])).map((r) => r.id));
+    await ensureAppointments(s.startDate, addDays(t, -1), null, s.id);
+    const past = await q(`select id from appointments where subscription_id = $1 and status = 'scheduled' and date < $2::date`, [s.id, t]);
+    const fresh = past.filter((a) => !before.has(a.id)).map((a) => a.id);
+    if (fresh.length) await q(`update appointments set status = 'done', completed_at = now() where id = any($1::uuid[])`, [fresh]);
+    created = fresh.length;
+    // pacote: cortes novos mudam a numeração dos pacotes -> refaz as cobranças em aberto
+    if (created && s.billingMode === 'package') {
+      await q(`delete from payments where subscription_id = $1 and status = 'pending'`, [s.id]);
+    }
+  }
+  const months = [];
+  for (let m = s.startDate.slice(0, 7), i = 0; m <= currentMonth() && i < 24; i++, m = shiftMonth(m, 1)) months.push(m);
+  await ensureAppointments(monthFirst(currentMonth()), monthLast(currentMonth()), null, s.id);
+  await ensurePayments(months);
+  return created;
 }
 
 // ---------- pacotes de cortes ----------

@@ -5,7 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
-  weekKey, addDays, clientHistory,
+  weekKey, addDays, clientHistory, backfillFromStart,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -273,6 +273,8 @@ app.post('/api/clients', STAFF, wrap(async (req, res) => {
     );
     return u.id;
   });
+  const newSub = await one('select id from subscriptions where client_id = $1 order by start_date desc limit 1', [id]);
+  if (newSub) await backfillFromStart(newSub.id);
   await ensureMonth(currentMonth());
   const created = await getClient(id);
   res.json(barber ? { id: created.id, name: created.name } : created);
@@ -285,6 +287,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
   if (email && email.toLowerCase() !== c.email && (await one('select 1 from users where lower(email) = lower($1) and id <> $2', [email, c.id]))) {
     throw fail(400, 'E-mail já cadastrado.');
   }
+  let backfillSub = null;
   await tx(async (cl) => {
     await q(
       'update users set name = $2, email = lower($3), phone = $4, password_hash = $5, active = $6 where id = $1',
@@ -344,6 +347,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     }
     // início mudou: tira cortes ainda não feitos antes do novo início (os novos são gerados a seguir)
     if (next.startDate !== sub.startDate) {
+      backfillSub = sub.id;
       await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date < $2::date`, [sub.id, next.startDate], cl);
     }
     // forma de cobrança, pacote ou início mudaram: refaz as cobranças em aberto (as pagas ficam)
@@ -351,6 +355,8 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
       await q(`delete from payments where subscription_id = $1 and status = 'pending'`, [sub.id], cl);
     }
   });
+  // início foi para o passado: cria os cortes que faltam desde o início (já como realizados)
+  if (backfillSub) await backfillFromStart(backfillSub);
   await ensureMonth(currentMonth());
   res.json(await getClient(c.id));
 }));
