@@ -38,7 +38,10 @@ export const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Se
 export const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------- geração automática ----------
-/** Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo. */
+/**
+ * Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo.
+ * O 1º corte cai na própria data de início (dia em que o combo começou); depois, no dia fixo.
+ */
 export async function ensureAppointments(from, to, client, subId = null) {
   await q(
     `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
@@ -46,7 +49,10 @@ export async function ensureAppointments(from, to, client, subId = null) {
        from subscriptions s
        cross join generate_series($1::date, $2::date, interval '1 day') d
       where s.status <> 'paused'
-        and extract(dow from d) = s.weekday
+        and (
+          d::date = s.start_date
+          or (extract(dow from d) = s.weekday and date_trunc('week', d) <> date_trunc('week', s.start_date::timestamp))
+        )
         and d::date >= s.start_date
         and (s.end_date is null or d::date <= s.end_date)
         and ($3::uuid is null or s.id = $3)
@@ -403,6 +409,7 @@ export async function monthReport(month) {
     for (const a of done) {
       const n = services.find((s) => s.id === a.serviceId)?.name || 'Sem serviço';
       servicesUsed[n] = (servicesUsed[n] || 0) + 1;
+      for (const x of a.extras || []) servicesUsed[`${x.name} (adicional)`] = (servicesUsed[`${x.name} (adicional)`] || 0) + 1;
     }
     const due = done.length + missed.length;
     return {
@@ -422,6 +429,7 @@ export async function monthReport(month) {
       datesDone: done.map((a) => a.date).sort(),
       servicesUsed,
       productsTotal: mine.reduce((s, a) => s + Number(a.productsTotal || 0), 0),
+      extrasTotal: mine.reduce((s, a) => s + Number(a.extrasTotal || 0), 0),
       paymentStatus: !myPays.length ? 'none' : myPays.every((p) => p.status === 'paid') ? 'paid' : 'pending',
       paymentId: pay?.id || null,
       paidAt: pay?.paidAt || null,
@@ -443,12 +451,14 @@ export async function monthReport(month) {
       upcoming: s.upcoming + r.upcoming,
       weeks: s.weeks + r.weeks,
       productsTotal: s.productsTotal + r.productsTotal,
+      extrasTotal: s.extrasTotal + r.extrasTotal,
     }),
-    { clients: 0, expected: 0, paid: 0, done: 0, missed: 0, upcoming: 0, weeks: 0, productsTotal: 0 }
+    { clients: 0, expected: 0, paid: 0, done: 0, missed: 0, upcoming: 0, weeks: 0, productsTotal: 0, extrasTotal: 0 }
   );
   totals.expected = r2(totals.expected);
   totals.paid = r2(totals.paid);
   totals.productsTotal = r2(totals.productsTotal);
+  totals.extrasTotal = r2(totals.extrasTotal);
   totals.pending = r2(totals.expected - totals.paid);
   const due = totals.done + totals.missed;
   totals.attendance = due ? Math.round((totals.done / due) * 100) : null;

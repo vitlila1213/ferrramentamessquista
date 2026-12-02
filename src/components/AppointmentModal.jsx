@@ -17,6 +17,8 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const [barberId, setBarberId] = useState(appt.barberId || '');
   const [notes, setNotes] = useState(appt.notes || '');
   const [items, setItems] = useState((appt.products || []).map((p) => ({ productId: p.productId, qty: p.qty })));
+  // serviços adicionais do corte, cobrados à parte (ex.: bigode)
+  const [extras, setExtras] = useState((appt.extras || []).map((x) => ({ serviceId: x.serviceId })).filter((x) => x.serviceId));
   const [busy, setBusy] = useState(false);
 
   const activeServices = services.filter((s) => s.active || s.id === appt.serviceId);
@@ -51,7 +53,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const setStatus = (status) =>
     run(async () => {
       await saveBase();
-      await api(`/appointments/${appt.id}/status`, { method: 'POST', body: { status, serviceId, products: items } });
+      await api(`/appointments/${appt.id}/status`, { method: 'POST', body: { status, serviceId, products: items, extras } });
     }, status === 'done' ? 'Corte registrado ✔' : status === 'missed' ? 'Falta registrada' : 'Corte reaberto');
 
   const addItem = () => activeProducts[0] && setItems([...items, { productId: activeProducts[0].id, qty: 1 }]);
@@ -123,6 +125,22 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
             </select>
           </Field>
         )}
+      </div>
+
+      <div className="col">
+        <div className="row between">
+          <label className="small muted">Serviços adicionais (cobrados à parte)</label>
+          <button className="btn sm" onClick={() => activeServices[0] && setExtras([...extras, { serviceId: activeServices[0].id }])} disabled={!activeServices.length}><Icon name="plus" />Adicional</button>
+        </div>
+        {extras.map((x, i) => (
+          <div key={i} className="row">
+            <select className="input grow" value={x.serviceId} onChange={(e) => setExtras(extras.map((y, j) => (j === i ? { serviceId: e.target.value } : y)))}>
+              {activeServices.map((sv) => <option key={sv.id} value={sv.id}>{sv.name}{isAdmin ? ` · ${money(sv.price)}` : ''}</option>)}
+            </select>
+            <button className="btn ghost icon" onClick={() => setExtras(extras.filter((_, j) => j !== i))} aria-label="Remover"><Icon name="x" /></button>
+          </div>
+        ))}
+        {isAdmin && extras.length > 0 && <div className="small right">Total adicionais: <b>{money(extras.reduce((acc, x) => acc + Number(services.find((sv) => sv.id === x.serviceId)?.price || 0), 0))}</b></div>}
       </div>
 
       <div className="col">

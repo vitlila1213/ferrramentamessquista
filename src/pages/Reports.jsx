@@ -127,7 +127,7 @@ function WeekReport() {
           <div className="card pad-0 table-wrap hide-mobile">
             <table className="table">
               <thead>
-                <tr><th>Dia</th><th>Cliente</th><th>Plano</th><th>Situação</th><th>Serviço</th><th className="right">Valor serviço</th><th>Barbeiro</th><th className="right">Produtos</th><th>Mensalidade</th></tr>
+                <tr><th>Dia</th><th>Cliente</th><th>Plano</th><th>Situação</th><th>Serviço</th><th className="right">Valor serviço</th><th>Barbeiro</th><th className="right">Extras</th><th>Mensalidade</th></tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
@@ -139,7 +139,7 @@ function WeekReport() {
                     <td>{r.serviceName || '—'}</td>
                     <td className="right num nowrap">{r.servicePrice != null && r.serviceName ? money(r.servicePrice) : '—'}</td>
                     <td>{r.barberName || '—'}</td>
-                    <td className="right num nowrap">{Number(r.productsTotal) ? money(r.productsTotal) : '—'}</td>
+                    <td className="right num nowrap">{Number(r.productsTotal) + Number(r.extrasTotal) ? money(Number(r.productsTotal) + Number(r.extrasTotal)) : '—'}</td>
                     <td><PayBadge status={r.paymentStatus} /></td>
                   </tr>
                 ))}
@@ -206,7 +206,7 @@ function MonthReport() {
             <div className="card stat"><span className="label">Faturamento previsto</span><span className="value">{money(t.expected)}</span><span className="hint">{t.clients} assinantes</span></div>
             <div className="card stat"><span className="label">Recebido</span><span className="value gold">{money(t.paid)}</span><span className="hint">pendente {money(t.pending)}</span></div>
             <div className="card stat"><span className="label">Cortes realizados</span><span className="value green">{t.done}</span><span className="hint">de {t.weeks} no mês · {t.upcoming} a realizar</span></div>
-            <div className="card stat"><span className="label">Frequência</span><span className="value">{t.attendance ?? '—'}{t.attendance != null && '%'}</span><span className="hint">{t.missed} faltas · produtos {money(t.productsTotal)}</span></div>
+            <div className="card stat"><span className="label">Frequência</span><span className="value">{t.attendance ?? '—'}{t.attendance != null && '%'}</span><span className="hint">{t.missed} faltas · extras {money(t.productsTotal + (t.extrasTotal || 0))}</span></div>
           </div>
 
           <div className="tabs no-print" style={{ maxWidth: 380 }}>
@@ -222,7 +222,7 @@ function MonthReport() {
                 <tr>
                   <th>Cliente</th><th>Plano</th><th>Dia fixo</th><th className="right">Valor</th>
                   <th className="right">Cortes</th><th className="right">Foi</th><th className="right">Faltas</th><th className="right">A fazer</th>
-                  <th className="right">Freq.</th><th>Dias que foi</th><th>Serviços feitos</th><th className="right">Produtos</th><th>Pagamento</th>
+                  <th className="right">Freq.</th><th>Dias que foi</th><th>Serviços feitos</th><th className="right">Extras</th><th>Pagamento</th>
                 </tr>
               </thead>
               <tbody>
@@ -239,7 +239,7 @@ function MonthReport() {
                     <td className="right num">{r.attendance ?? '—'}{r.attendance != null && '%'}</td>
                     <td className="small muted">{r.datesDone.map(dm).join(', ') || '—'}</td>
                     <td className="small">{Object.entries(r.servicesUsed).map(([k, v]) => `${k} ×${v}`).join(', ') || '—'}</td>
-                    <td className="right num nowrap">{r.productsTotal ? money(r.productsTotal) : '—'}</td>
+                    <td className="right num nowrap">{r.productsTotal + (r.extrasTotal || 0) ? money(r.productsTotal + (r.extrasTotal || 0)) : '—'}</td>
                     <td className="nowrap">
                       <button className="btn ghost sm" onClick={() => togglePay(r)} title="Alternar pago/pendente" disabled={!r.paymentId}>
                         <PayBadge status={r.paymentStatus} />
@@ -255,7 +255,7 @@ function MonthReport() {
                   <td className="right num nowrap">{money(t.expected)}</td>
                   <td className="right num">{t.weeks}</td><td className="right num">{t.done}</td><td className="right num">{t.missed}</td><td className="right num">{t.upcoming}</td>
                   <td className="right num">{t.attendance ?? '—'}{t.attendance != null && '%'}</td><td /><td />
-                  <td className="right num nowrap">{money(t.productsTotal)}</td>
+                  <td className="right num nowrap">{money(t.productsTotal + (t.extrasTotal || 0))}</td>
                   <td className="nowrap">{money(t.paid)}</td>
                 </tr>
               </tfoot>

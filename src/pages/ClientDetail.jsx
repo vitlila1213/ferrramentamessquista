@@ -165,7 +165,7 @@ export default function ClientDetail() {
                   <div className="timebox">{dm(a.date)}</div>
                   <div className="grow">
                     <div style={{ fontWeight: 600 }}>{a.serviceName || (a.status === 'done' ? 'Corte' : '—')}</div>
-                    <div className="tiny muted">{WEEKDAYS[new Date(a.date + 'T12:00').getDay()]} · {a.time}{a.barberName ? ` · ${a.barberName}` : ''}{Number(a.productsTotal) ? ` · produtos ${money(a.productsTotal)}` : ''}</div>
+                    <div className="tiny muted">{WEEKDAYS[new Date(a.date + 'T12:00').getDay()]} · {a.time}{a.barberName ? ` · ${a.barberName}` : ''}{a.extras?.length ? ` · + ${a.extras.map((x) => x.name).join(', ')} (${money(a.extrasTotal)})` : ''}{Number(a.productsTotal) ? ` · produtos ${money(a.productsTotal)}` : ''}</div>
                   </div>
                   <span className={`badge ${st.cls}`}>{st.label}</span>
                 </div>

@@ -163,9 +163,9 @@ export default function Dashboard() {
               <span className="hint">a receber {money(t.pending)}</span>
             </div>
             <div className="card stat">
-              <span className="label">Produtos vendidos</span>
-              <span className="value">{money(t.productsTotal)}</span>
-              <span className="hint">para assinantes no mês</span>
+              <span className="label">Extras vendidos</span>
+              <span className="value">{money(t.productsTotal + (t.extrasTotal || 0))}</span>
+              <span className="hint">produtos {money(t.productsTotal)} · adicionais {money(t.extrasTotal || 0)}</span>
             </div>
             <div className="card stat">
               <span className="label">Assinantes ativos</span>

@@ -157,6 +157,18 @@ alter table payments add column if not exists due_date date;
 alter table payments drop constraint if exists payments_subscription_id_month_key;
 create unique index if not exists payments_sub_month_pkg on payments (subscription_id, month, package_no);
 
+-- ---------- v6: serviços adicionais no corte (cobrados à parte, ex.: bigode) ----------
+create table if not exists appointment_extras (
+  id uuid primary key default gen_random_uuid(),
+  appointment_id uuid not null references appointments on delete cascade,
+  service_id uuid references services on delete set null,
+  name text not null default '',
+  price numeric(10,2) not null default 0,           -- valor cobrado do cliente
+  price_collaborator numeric(10,2),                 -- base da comissão quando um colaborador faz
+  created_at timestamptz not null default now()
+);
+create index if not exists appointment_extras_appt_idx on appointment_extras (appointment_id);
+
 create or replace view appointment_view with (security_invoker = true) as
 select a.*,
        c.name as client_name,
@@ -167,7 +179,9 @@ select a.*,
        coalesce(p.items, '[]'::json) as products,
        -- valor do serviço conforme quem faz (ADM ou colaborador)
        case when b.role = 'collaborator' then coalesce(s.price_collaborator, s.price) else s.price end as service_price,
-       b.role as barber_role
+       b.role as barber_role,
+       coalesce(x.total, 0) as extras_total,
+       coalesce(x.items, '[]'::json) as extras
 from appointments a
 join users c on c.id = a.client_id
 left join services s on s.id = a.service_id
@@ -176,7 +190,14 @@ left join lateral (
   select sum(ap.qty * ap.price) as total,
          json_agg(json_build_object('productId', ap.product_id, 'name', ap.name, 'qty', ap.qty, 'price', ap.price)) as items
   from appointment_products ap where ap.appointment_id = a.id
-) p on true;
+) p on true
+left join lateral (
+  select sum(ae.price) as total,
+         json_agg(json_build_object('serviceId', ae.service_id, 'name', ae.name, 'price', ae.price,
+           'commissionBase', case when b.role = 'collaborator' then coalesce(ae.price_collaborator, ae.price) else ae.price end)
+           order by ae.created_at) as items
+  from appointment_extras ae where ae.appointment_id = a.id
+) x on true;
 
 -- Segurança: bloqueia a API REST pública do Supabase para estas tabelas.
 alter table settings enable row level security;
@@ -188,6 +209,7 @@ alter table products enable row level security;
 alter table subscriptions enable row level security;
 alter table appointments enable row level security;
 alter table appointment_products enable row level security;
+alter table appointment_extras enable row level security;
 alter table payments enable row level security;
 alter table push_subscriptions enable row level security;
 alter table notification_log enable row level security;

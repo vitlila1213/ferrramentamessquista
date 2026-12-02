@@ -95,8 +95,13 @@ const assertOpenWeekday = async (wd) => {
 const isBarber = (req) => req.user?.role === 'collaborator';
 const stripMoney = (a) => {
   if (!a) return a;
-  const { productsTotal, servicePrice, ...rest } = a;
-  return { ...rest, products: (a.products || []).map(({ price, ...p }) => p) };
+  const { productsTotal, servicePrice, extrasTotal, ...rest } = a;
+  return {
+    ...rest,
+    extrasTotal: undefined,
+    products: (a.products || []).map(({ price, ...p }) => p),
+    extras: (a.extras || []).map(({ price, commissionBase, ...x }) => x),
+  };
 };
 
 // ---------- catálogo: planos, serviços, produtos ----------
@@ -348,6 +353,12 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     // início mudou: tira cortes ainda não feitos antes do novo início (os novos são gerados a seguir)
     if (next.startDate !== sub.startDate) {
       backfillSub = sub.id;
+      // o 1º corte é o próprio dia de início: o corte daquela semana vai para essa data
+      await q(
+        `update appointments set date = $2::date, notified_eve = null, notified_day = null
+          where subscription_id = $1 and week_key = date_trunc('week', $2::date)::date and date <> $2::date`,
+        [sub.id, next.startDate], cl
+      );
       await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date < $2::date`, [sub.id, next.startDate], cl);
     }
     // forma de cobrança, pacote ou início mudaram: refaz as cobranças em aberto (as pagas ficam)
@@ -441,7 +452,7 @@ app.post('/api/appointments/:id/status', STAFF, wrap(async (req, res) => {
   const a = await getAppointment(req.params.id);
   if (!a) throw fail(404, 'Agendamento não encontrado.');
   assertOwn(req, a);
-  const { status, serviceId, products, notes } = req.body;
+  const { status, serviceId, products, extras, notes } = req.body;
   if (!['scheduled', 'done', 'missed'].includes(status)) throw fail(400, 'Status inválido.');
   if (status === 'done' && a.date > today()) throw fail(400, 'Não é possível concluir um corte em data futura. Realoque para hoje primeiro.');
   const svc = serviceId !== undefined ? emptyToNull(serviceId) : a.serviceId;
@@ -457,6 +468,19 @@ app.post('/api/appointments/:id/status', STAFF, wrap(async (req, res) => {
         where id = $1`,
       [a.id, status, svc, notes !== undefined ? String(notes) : a.notes, done, req.user.id, req.user.role === 'collaborator'], c
     );
+    // serviços adicionais cobrados à parte (ex.: bigode): substitui a lista do corte
+    if (Array.isArray(extras)) {
+      await q('delete from appointment_extras where appointment_id = $1', [a.id], c);
+      for (const x of extras) {
+        if (!x.serviceId) continue;
+        const sv = await one('select name, price, price_collaborator from services where id = $1', [x.serviceId], c);
+        if (!sv) continue;
+        await q(
+          'insert into appointment_extras (appointment_id, service_id, name, price, price_collaborator) values ($1, $2, $3, $4, $5)',
+          [a.id, x.serviceId, sv.name, sv.price, sv.priceCollaborator], c
+        );
+      }
+    }
     if (Array.isArray(products)) {
       // devolve o estoque anterior e baixa o novo
       const old = await q('delete from appointment_products where appointment_id = $1 returning product_id, qty', [a.id], c);
@@ -535,6 +559,7 @@ app.get('/api/reports/week', ADMIN, wrap(async (req, res) => {
     [from, to]
   );
   for (const r of rows) r.situation = r.status === 'scheduled' ? (r.date < t ? 'missed' : 'upcoming') : r.status;
+  const extrasTotal = Math.round(rows.reduce((s, r) => s + Number(r.extrasTotal || 0), 0) * 100) / 100;
   const count = (s) => rows.filter((r) => r.situation === s).length;
   const done = count('done');
   const missed = count('missed');
@@ -552,6 +577,7 @@ app.get('/api/reports/week', ADMIN, wrap(async (req, res) => {
       upcoming: count('upcoming'),
       attendance: done + missed ? Math.round((done / (done + missed)) * 100) : null,
       productsTotal: Math.round(rows.reduce((s, r) => s + Number(r.productsTotal || 0), 0) * 100) / 100,
+      extrasTotal,
     },
   });
 }));
@@ -580,14 +606,16 @@ app.get('/api/me/earnings', STAFF, wrap(async (req, res) => {
   const first = `${month}-01`;
   const last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
   const cuts = await q(
-    `select id, date, time, client_name, service_name, service_price from appointment_view
+    `select id, date, time, client_name, service_name, service_price, extras from appointment_view
       where barber_id = $1 and status = 'done' and date between $2::date and $3::date order by date, time`,
     [barberId, first, last]
   );
   const r2 = (v) => Math.round(v * 100) / 100;
   const rows = cuts.map((c) => ({
     id: c.id, date: c.date, time: c.time, clientName: c.clientName, serviceName: c.serviceName || 'Corte',
-    commission: pct == null || c.servicePrice == null ? null : r2((Number(c.servicePrice) * pct) / 100),
+    extras: (c.extras || []).map((x) => x.name),
+    // comissão sobre o serviço do corte + os adicionais que ele fez
+    commission: pct == null ? null : r2(((Number(c.servicePrice || 0) + (c.extras || []).reduce((acc, x) => acc + Number(x.commissionBase || 0), 0)) * pct) / 100),
   }));
   const total = rows.reduce((acc, r) => acc + (r.commission || 0), 0);
   const upcoming = await one(

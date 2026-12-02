@@ -4,6 +4,14 @@ import { Field, Modal, PasswordInput, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
 import { useAuth } from '../auth.jsx';
 
+/** Próxima data (a partir de hoje) que cai no dia da semana. */
+const nextWeekday = (wd) => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  while (d.getDay() !== Number(wd)) d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 /** Cadastro / edição de cliente de assinatura (admin e colaborador). */
 export default function ClientForm({ client, onClose, onSaved }) {
   const toast = useToast();
@@ -22,7 +30,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
     time: sub?.time || '09:00',
     barberId: sub?.barberId || '',
     defaultServiceId: sub?.defaultServiceId || '',
-    startDate: sub?.startDate || todayISO(),
+    startDate: sub?.startDate || nextWeekday(sub?.weekday ?? 6),
     billingMode: sub?.billingMode || 'package',
     cutsPerCycle: sub?.cutsPerCycle || 4,
     dueDay: sub?.dueDay || Math.min(Number((sub?.startDate || todayISO()).slice(8, 10)), 28),
@@ -30,6 +38,9 @@ export default function ClientForm({ client, onClose, onSaved }) {
   });
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  // cadastro novo: enquanto a data do 1º corte não for mexida, ela acompanha o dia fixo escolhido
+  const [startTouched, setStartTouched] = useState(!!client);
+  const onWeekday = (e) => setF({ ...f, weekday: e.target.value, ...(startTouched ? {} : { startDate: nextWeekday(e.target.value) }) });
   const plan = plans.find((p) => p.id === f.planId);
 
   const onPlan = (e) => {
@@ -137,20 +148,20 @@ export default function ClientForm({ client, onClose, onSaved }) {
               </select>
             </Field>
           )}
-          <Field label={f.billingMode === 'package' ? 'Início do pacote (1º corte a partir de)' : 'Início da assinatura'}>
-            <input className="input" type="date" value={f.startDate} onChange={set('startDate')} required />
+          <Field label="Data do 1º corte (início do combo)">
+            <input className="input" type="date" value={f.startDate} onChange={(e) => { setStartTouched(true); setF({ ...f, startDate: e.target.value }); }} required />
           </Field>
         </div>
         <div className="alert">
           {f.billingMode === 'package'
-            ? `Pacote de ${f.cutsPerCycle} cortes: o cliente paga e tem ${f.cutsPerCycle} cortes, 1 por semana, a partir de ${dateLong(f.startDate)}. Quando acaba o ${f.cutsPerCycle}º corte, renova (vence no próximo corte), sem data fixa no mês. Faltas contam como corte usado.`
+            ? `Pacote de ${f.cutsPerCycle} cortes: o cliente paga e tem ${f.cutsPerCycle} cortes, 1 por semana: o 1º corte em ${dateLong(f.startDate)} e os seguintes toda ${WEEKDAYS[f.weekday].toLowerCase()}. Quando acaba o ${f.cutsPerCycle}º corte, renova (vence no próximo corte), sem data fixa no mês. Faltas contam como corte usado.`
             : `Paga todo dia ${f.dueDay} e tem todos os cortes da semana no período (4 ou 5, conforme o mês).`}
         </div>
 
         <h3 className="gold">Dia e horário</h3>
         <div className="form-grid">
           <Field label="Dia fixo da semana">
-            <select className="input" value={f.weekday} onChange={set('weekday')}>
+            <select className="input" value={f.weekday} onChange={onWeekday}>
               {WEEKDAYS.map((d, i) => {
                 const closed = closedWeekdays.includes(i) && Number(sub?.weekday) !== i;
                 return <option key={i} value={i} disabled={closed}>{d}{closed ? ' (fechado)' : ''}</option>;
@@ -184,7 +195,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
         </div>
         <p className="tiny muted">O serviço padrão não muda o valor do plano: ele só vem pré-escolhido em cada corte (e entra no cálculo da comissão do barbeiro).</p>
         {!isAdmin && <div className="alert blue">O cliente fica na sua agenda. O valor é o do plano escolhido.</div>}
-        {startChanged && <div className="alert blue">Novo início: cortes ainda não feitos antes de {dateLong(f.startDate)} saem da agenda e o pacote passa a contar a partir dessa data.</div>}
+        {startChanged && <div className="alert blue">Novo 1º corte em {dateLong(f.startDate)}: o corte daquela semana passa para essa data, e o pacote conta a partir dele. Se a data já passou, os cortes até hoje entram como realizados.</div>}
         {weekdayChanged && <div className="alert blue">Os próximos cortes ainda não realizados serão movidos para {WEEKDAYS[f.weekday]} na mesma semana.</div>}
         {client && f.status === 'canceled' && sub?.status !== 'canceled' && <div className="alert red">Cancelar remove os cortes futuros. O histórico é mantido.</div>}
       </form>

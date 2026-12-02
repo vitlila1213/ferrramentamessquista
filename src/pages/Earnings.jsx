@@ -46,14 +46,14 @@ export default function Earnings() {
                   <div className="timebox">{dm(r.date)}</div>
                   <div className="grow">
                     <div style={{ fontWeight: 600 }}>{r.clientName}</div>
-                    <div className="tiny muted">{WEEKDAYS[new Date(`${r.date}T12:00`).getDay()]} · {r.time} · {r.serviceName}</div>
+                    <div className="tiny muted">{WEEKDAYS[new Date(`${r.date}T12:00`).getDay()]} · {r.time} · {r.serviceName}{r.extras?.length ? ` + ${r.extras.join(', ')}` : ''}</div>
                   </div>
                   {r.commission != null && <span className="num gold" style={{ fontWeight: 700 }}>+ {money(r.commission)}</span>}
                 </div>
               ))}
             </div>
           </div>
-          <p className="tiny faint">Conta só os cortes marcados como realizados na sua agenda. O valor é a sua porcentagem sobre o serviço de cada corte.</p>
+          <p className="tiny faint">Conta só os cortes marcados como realizados na sua agenda. O valor é a sua porcentagem sobre o serviço de cada corte e os adicionais que você fez.</p>
         </>
       )}
     </div>
