@@ -111,8 +111,8 @@ create table if not exists payments (
   amount numeric(10,2) not null,
   status text not null default 'pending' check (status in ('pending', 'paid')),
   paid_at timestamptz,
-  method text,
-  unique (subscription_id, month)
+  method text
+  -- chave única (subscription_id, month, package_no): ver v5 abaixo
 );
 create index if not exists payments_month_idx on payments (month);
 
@@ -144,6 +144,18 @@ alter table subscriptions add column if not exists cuts_per_cycle smallint check
 
 -- ---------- v4: comissão do barbeiro (%) ----------
 alter table users add column if not exists commission_percent numeric(5,2) check (commission_percent between 0 and 100);
+
+-- ---------- v5: duas formas de cobrança ----------
+-- 'monthly' = paga todo dia X (due_day) e tem todos os cortes da semana
+-- 'package' = pacote de N cortes (cuts_per_cycle); renova quando termina o último corte
+alter table subscriptions add column if not exists billing_mode text not null default 'monthly'
+  check (billing_mode in ('monthly', 'package'));
+update subscriptions set billing_mode = 'package' where cuts_per_cycle is not null and billing_mode = 'monthly';
+-- cobranças de pacote: um mês pode ter dois pacotes, então a chave passa a incluir o número do pacote
+alter table payments add column if not exists package_no int not null default 0;
+alter table payments add column if not exists due_date date;
+alter table payments drop constraint if exists payments_subscription_id_month_key;
+create unique index if not exists payments_sub_month_pkg on payments (subscription_id, month, package_no);
 
 create or replace view appointment_view with (security_invoker = true) as
 select a.*,

@@ -5,7 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
-  weekKey, addDays, clientHistory, enforceCycleLimit,
+  weekKey, addDays, clientHistory,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -111,7 +111,9 @@ function crud(table, fields) {
   app.get(`/api/${table}`, ANY, wrap(async (req, res) => {
     const rows = await q(`select * from ${table} order by name`);
     // barbeiro e cliente não veem valores
-    res.json(req.user.role === 'admin' ? rows : rows.map(({ price, priceCollaborator, ...r }) => r));
+    // admin vê tudo; o barbeiro vê o valor dos planos (para lançar clientes), mas não de serviços/produtos
+    const showPrice = req.user.role === 'admin' || (table === 'plans' && req.user.role === 'collaborator');
+    res.json(showPrice ? rows : rows.map(({ price, priceCollaborator, ...r }) => r));
   }));
   app.post(`/api/${table}`, ADMIN, wrap(async (req, res) => {
     if (!req.body.name) throw fail(400, 'Informe o nome.');
@@ -224,6 +226,15 @@ const parseCuts = (v) => {
   return n;
 };
 
+/** Duas formas de cobrança: pacote de N cortes ou paga todo dia X. */
+const parseBilling = (b, fallback = {}) => {
+  const mode = b.billingMode ?? fallback.billingMode ?? 'monthly';
+  if (!['monthly', 'package'].includes(mode)) throw fail(400, 'Forma de cobrança inválida.');
+  if (mode === 'monthly') return { billingMode: 'monthly', cutsPerCycle: null };
+  const cuts = parseCuts(b.cutsPerCycle ?? fallback.cutsPerCycle ?? 4) ?? 4;
+  return { billingMode: 'package', cutsPerCycle: cuts };
+};
+
 async function validateSub(body) {
   const plan = body.planId ? await one('select * from plans where id = $1', [body.planId]) : null;
   if (!plan) throw fail(400, 'Escolha um plano de assinatura.');
@@ -237,28 +248,28 @@ const emptyToNull = (v) => (v === '' || v === undefined ? null : v);
 
 app.post('/api/clients', STAFF, wrap(async (req, res) => {
   const { name, email, phone, password, weekday, time, startDate, defaultServiceId } = req.body;
-  // barbeiro cadastra para a própria agenda; valor, vencimento e pacote ficam com o admin
+  // barbeiro cadastra para a própria agenda e escolhe a forma de cobrança; o valor é sempre o do plano
   const barber = isBarber(req);
   const barberId = barber ? req.user.id : req.body.barberId;
   const price = barber ? undefined : req.body.price;
-  const dueDay = barber ? undefined : req.body.dueDay;
-  const cutsPerCycle = barber ? undefined : req.body.cutsPerCycle;
+  const { dueDay } = req.body;
   if (!name) throw fail(400, 'Informe o nome do cliente.');
   if (!email && !phone) throw fail(400, 'Informe e-mail ou telefone (usado para o login do cliente).');
   if (email && (await one('select 1 from users where lower(email) = lower($1)', [email]))) throw fail(400, 'E-mail já cadastrado.');
   const plan = await validateSub(req.body);
   const due = parseDueDay(dueDay, startDate);
-  const cuts = parseCuts(cutsPerCycle);
+  const billing = parseBilling(req.body);
   const id = await tx(async (c) => {
     const u = await one(
       `insert into users (name, email, phone, role, password_hash) values ($1, lower($2), $3, 'client', $4) returning id`,
       [name, email || '', phone || '', hashPassword(password || '1234')], c
     );
     await q(
-      `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle, billing_mode)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [u.id, plan.id, price !== undefined && price !== '' ? Number(price) : plan.price, Number(weekday), time,
-        emptyToNull(barberId), emptyToNull(defaultServiceId), isDate(startDate) ? startDate : today(), due, cuts], c
+        emptyToNull(barberId), emptyToNull(defaultServiceId), isDate(startDate) ? startDate : today(), due,
+        billing.cutsPerCycle, billing.billingMode], c
     );
     return u.id;
   });
@@ -286,11 +297,11 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     if (!sub) {
       const plan = await validateSub(b);
       await q(
-        `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        `insert into subscriptions (client_id, plan_id, price, weekday, time, barber_id, default_service_id, start_date, due_day, cuts_per_cycle, billing_mode)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [c.id, plan.id, b.price !== undefined && b.price !== '' ? Number(b.price) : plan.price, Number(b.weekday), b.time,
           emptyToNull(b.barberId), emptyToNull(b.defaultServiceId), isDate(b.startDate) ? b.startDate : today(),
-          parseDueDay(b.dueDay, b.startDate), parseCuts(b.cutsPerCycle)], cl
+          parseDueDay(b.dueDay, b.startDate), parseBilling(b).cutsPerCycle, parseBilling(b).billingMode], cl
       );
       return;
     }
@@ -307,7 +318,11 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
       next.weekday = Number(b.weekday);
     }
     if (b.dueDay !== undefined && b.dueDay !== '') next.dueDay = parseDueDay(b.dueDay);
-    if (b.cutsPerCycle !== undefined) next.cutsPerCycle = parseCuts(b.cutsPerCycle);
+    if (b.billingMode !== undefined || b.cutsPerCycle !== undefined) Object.assign(next, parseBilling(b, sub));
+    if (b.startDate !== undefined && b.startDate !== sub.startDate) {
+      if (!isDate(b.startDate)) throw fail(400, 'Data de início inválida.');
+      next.startDate = b.startDate;
+    }
     if (b.time && b.time !== sub.time) { if (!isTime(b.time)) throw fail(400, SLOT_MSG); next.time = b.time; }
     if (b.barberId !== undefined) next.barberId = emptyToNull(b.barberId);
     if (b.defaultServiceId !== undefined) next.defaultServiceId = emptyToNull(b.defaultServiceId);
@@ -316,9 +331,9 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
 
     await q(
       `update subscriptions set plan_id = $2, price = $3, weekday = $4, time = $5, barber_id = $6, default_service_id = $7,
-              status = $8, end_date = $9, due_day = $10, cuts_per_cycle = $11 where id = $1`,
+              status = $8, end_date = $9, due_day = $10, cuts_per_cycle = $11, billing_mode = $12, start_date = $13 where id = $1`,
       [sub.id, next.planId, next.price, next.weekday, next.time, next.barberId, next.defaultServiceId, next.status, next.endDate,
-        next.dueDay, next.cutsPerCycle], cl
+        next.dueDay, next.cutsPerCycle, next.billingMode, next.startDate], cl
     );
     if (next.status === 'canceled' && sub.status !== 'canceled') {
       await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date > $2`, [sub.id, today()], cl);
@@ -327,10 +342,36 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     } else if (Number(next.weekday) !== Number(sub.weekday) || next.time !== sub.time) {
       await applyWeekdayChange(next, cl);
     }
-    if (next.cutsPerCycle !== sub.cutsPerCycle || next.dueDay !== sub.dueDay) await enforceCycleLimit(sub.id, cl);
+    // início mudou: tira cortes ainda não feitos antes do novo início (os novos são gerados a seguir)
+    if (next.startDate !== sub.startDate) {
+      await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date < $2::date`, [sub.id, next.startDate], cl);
+    }
+    // forma de cobrança, pacote ou início mudaram: refaz as cobranças em aberto (as pagas ficam)
+    if (next.startDate !== sub.startDate || next.billingMode !== sub.billingMode || next.cutsPerCycle !== sub.cutsPerCycle) {
+      await q(`delete from payments where subscription_id = $1 and status = 'pending'`, [sub.id], cl);
+    }
   });
   await ensureMonth(currentMonth());
   res.json(await getClient(c.id));
+}));
+
+// Apagar cliente: remove o cliente com assinatura, cortes e pagamentos (não dá para desfazer).
+app.delete('/api/clients/:id', ADMIN, wrap(async (req, res) => {
+  const c = await one(`select id, name from users where id = $1 and role = 'client'`, [req.params.id]);
+  if (!c) throw fail(404, 'Cliente não encontrado.');
+  await tx(async (cl) => {
+    // devolve ao estoque os produtos dos cortes que ainda não aconteceram
+    await q(
+      `update products p set stock = p.stock + x.qty from (
+         select ap.product_id, sum(ap.qty)::int as qty from appointment_products ap
+           join appointments a on a.id = ap.appointment_id
+          where a.client_id = $1 and a.status = 'scheduled' group by ap.product_id) x
+        where p.id = x.product_id`,
+      [c.id], cl
+    );
+    await q('delete from users where id = $1', [c.id], cl);
+  });
+  res.json({ ok: true, name: c.name });
 }));
 
 app.get('/api/clients/:id/month', ADMIN, wrap(async (req, res) => {
@@ -436,16 +477,17 @@ app.get('/api/payments', ADMIN, wrap(async (req, res) => {
 }));
 // Renovação: registra o pagamento de um mês que ainda não tem cobrança (ex.: o próximo mês).
 app.post('/api/payments/renew', ADMIN, wrap(async (req, res) => {
-  const { clientId, month, method } = req.body;
+  const { clientId, month, method, packageNo, dueDate } = req.body;
   if (!isMonth(month)) throw fail(400, 'Mês inválido.');
   const sub = await one(`select * from subscriptions where client_id = $1 and status = 'active' order by start_date desc limit 1`, [clientId]);
   if (!sub) throw fail(404, 'Assinatura ativa não encontrada.');
+  const pkg = Number(packageNo) > 0 ? Number(packageNo) : 0; // 0 = mensal
   const p = await one(
-    `insert into payments (client_id, subscription_id, month, amount, status, paid_at, method)
-     values ($1, $2, $3, $4, 'paid', now(), $5)
-     on conflict (subscription_id, month) do update set status = 'paid', paid_at = now(), method = excluded.method
+    `insert into payments (client_id, subscription_id, month, amount, status, paid_at, method, package_no, due_date)
+     values ($1, $2, $3, $4, 'paid', now(), $5, $6, $7)
+     on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = now(), method = excluded.method
      returning *`,
-    [clientId, sub.id, month, sub.price, method || 'pix']
+    [clientId, sub.id, month, sub.price, method || 'pix', pkg, isDate(dueDate) ? dueDate : null]
   );
   res.json(p);
 }));

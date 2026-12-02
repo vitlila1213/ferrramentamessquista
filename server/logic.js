@@ -40,14 +40,12 @@ export const httpError = (status, message) => Object.assign(new Error(message), 
 // ---------- geração automática ----------
 /** Garante 1 agendamento por semana para cada assinatura ativa nos dias do intervalo. */
 export async function ensureAppointments(from, to, client) {
-  // assinaturas sem limite de cortes: todos os da semana
   await q(
     `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
      select s.client_id, s.id, d::date, s.time, date_trunc('week', d)::date, s.default_service_id, s.barber_id
        from subscriptions s
        cross join generate_series($1::date, $2::date, interval '1 day') d
       where s.status <> 'paused'
-        and s.cuts_per_cycle is null
         and extract(dow from d) = s.weekday
         and d::date >= s.start_date
         and (s.end_date is null or d::date <= s.end_date)
@@ -55,96 +53,58 @@ export async function ensureAppointments(from, to, client) {
     [from, to],
     client
   );
-  await ensureLimitedAppointments(from, to, client);
 }
 
-// ---------- ciclos (de um vencimento ao próximo) ----------
-/** Início do ciclo que contém a data: o último dia de vencimento até ela. */
-export function cycleStart(date, dueDay) {
-  const m = date.slice(0, 7);
-  const d = dueDate(m, dueDay);
-  return date >= d ? d : dueDate(shiftMonth(m, -1), dueDay);
-}
-export const cycleEnd = (start, dueDay) => addDays(dueDate(shiftMonth(start.slice(0, 7), 1), dueDay), -1);
+// ---------- pacotes de cortes ----------
+// Pacote de N cortes: os cortes do cliente, em ordem, a partir do início da assinatura,
+// são agrupados de N em N (cortes 1–4 = pacote 1, 5–8 = pacote 2...). Faltas contam como corte.
+// A renovação vence no 1º corte do pacote seguinte.
+export const isPackage = (sub) => sub?.billingMode === 'package' && Number(sub?.cutsPerCycle) > 0;
 
-/** Assinaturas com pacote (ex.: 4 cortes por ciclo): gera semana a semana até completar o pacote do ciclo. */
-async function ensureLimitedAppointments(from, to, client) {
-  const subs = await q(
-    `select * from subscriptions where status <> 'paused' and cuts_per_cycle is not null
-        and start_date <= $2::date and (end_date is null or end_date >= $1::date)`,
-    [from, to],
+/** Lista os pacotes de uma assinatura com os cortes de cada um. */
+export async function packagesFor(sub, client) {
+  if (!isPackage(sub)) return [];
+  const size = Number(sub.cutsPerCycle);
+  const cuts = await q(
+    `select id, date, time, status from appointments where subscription_id = $1 and date >= $2::date order by date, time`,
+    [sub.id, sub.startDate],
     client
   );
-  for (const s of subs) {
-    const winFrom = cycleStart(from > s.startDate ? from : s.startDate, s.dueDay);
-    const winTo = cycleEnd(cycleStart(to, s.dueDay), s.dueDay);
-    const existing = await q(
-      'select date, week_key from appointments where subscription_id = $1 and date between $2::date and $3::date',
-      [s.id, addDays(winFrom, -6), addDays(winTo, 6)],
-      client
-    );
-    const start = from > s.startDate ? from : s.startDate;
-    const end = s.endDate && s.endDate < to ? s.endDate : to;
-    for (let d = start; d <= end; d = addDays(d, 1)) {
-      if (weekday(d) !== Number(s.weekday)) continue;
-      const wk = weekKey(d);
-      if (existing.some((a) => a.weekKey === wk)) continue;
-      const cs = cycleStart(d, s.dueDay);
-      const used = existing.filter((a) => cycleStart(a.date, s.dueDay) === cs).length;
-      if (used >= s.cutsPerCycle) continue; // pacote do ciclo completo
-      await q(
-        `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
-         values ($1, $2, $3, $4, $5, $6, $7) on conflict (subscription_id, week_key) do nothing`,
-        [s.clientId, s.id, d, s.time, wk, s.defaultServiceId, s.barberId],
-        client
-      );
-      existing.push({ date: d, weekKey: wk });
-    }
+  const packs = [];
+  cuts.forEach((c, i) => {
+    const no = Math.floor(i / size) + 1;
+    if (!packs[no - 1]) packs[no - 1] = { no, size, start: c.date, cuts: [] };
+    packs[no - 1].cuts.push({ ...c, pos: (i % size) + 1 });
+  });
+  for (const p of packs) {
+    p.end = p.cuts.at(-1).date;
+    p.month = p.start.slice(0, 7);
   }
+  return packs;
 }
 
-/** Depois de mudar o pacote/vencimento: tira cortes futuros que passam do limite do ciclo. */
-export async function enforceCycleLimit(subId, client) {
-  const s = await one('select * from subscriptions where id = $1', [subId], client);
-  if (!s || !s.cutsPerCycle) return;
+/** Pacote em andamento hoje e quantos cortes já foram usados. */
+export async function packageInfo(sub, packs) {
+  if (!isPackage(sub)) return null;
+  const list = packs || (await packagesFor(sub));
   const t = today();
-  const appts = await q(
-    `select id, date, status from appointments where subscription_id = $1 and date >= $2::date order by date`,
-    [s.id, cycleStart(t, s.dueDay)],
-    client
-  );
-  const byCycle = new Map();
-  for (const a of appts) {
-    const cs = cycleStart(a.date, s.dueDay);
-    byCycle.set(cs, [...(byCycle.get(cs) || []), a]);
-  }
-  for (const list of byCycle.values()) {
-    let extra = list.length - s.cutsPerCycle;
-    for (let i = list.length - 1; i >= 0 && extra > 0; i--) {
-      const a = list[i];
-      if (a.status === 'scheduled' && a.date >= t) {
-        await q('delete from appointments where id = $1', [a.id], client);
-        extra--;
-      }
-    }
-  }
+  const isUsed = (c) => c.status !== 'scheduled' || c.date < t;
+  // pacote atual: o primeiro que ainda tem corte por usar; se todos usados, o último
+  const current = list.find((p) => p.cuts.some((c) => !isUsed(c))) || list.at(-1);
+  if (!current) return { size: Number(sub.cutsPerCycle), no: 1, used: 0, cuts: [], nextRenewal: null };
+  const next = list.find((p) => p.no === current.no + 1);
+  const used = current.cuts.filter(isUsed).length;
+  return {
+    no: current.no,
+    size: current.size,
+    used,
+    start: current.start,
+    lastCut: current.cuts.length === current.size ? current.end : null,
+    nextRenewal: next ? next.start : null,
+  };
 }
 
-/** Uso do ciclo atual: quantos cortes já foram usados do pacote. */
-export async function cycleInfo(sub) {
-  if (!sub) return null;
-  const t = today();
-  const start = cycleStart(t, sub.dueDay);
-  const end = cycleEnd(start, sub.dueDay);
-  const rows = await q(
-    `select status, date from appointments where subscription_id = $1 and date between $2::date and $3::date`,
-    [sub.id, start, end]
-  );
-  const used = rows.filter((r) => r.status !== 'scheduled' || r.date < t).length;
-  return { start, end, limit: sub.cutsPerCycle || null, total: rows.length, used, remaining: rows.length - used };
-}
-
-/** Cria a cobrança mensal (pendente) de cada assinatura ativa no(s) mês(es). Uma única consulta. */
+/** Cria as cobranças (pendentes): mensal = 1 por mês; pacote = 1 por pacote que começa no mês. */
 export async function ensurePayments(months, client) {
   const list = (Array.isArray(months) ? months : [months]).filter((m) => m <= currentMonth()); // nada futuro
   if (!list.length) return;
@@ -153,23 +113,42 @@ export async function ensurePayments(months, client) {
      select s.client_id, s.id, m, s.price
        from subscriptions s
        cross join unnest($1::text[]) m
-      where s.status <> 'paused'
+      where s.status <> 'paused' and s.billing_mode = 'monthly'
         and s.start_date <= ((m || '-01')::date + interval '1 month' - interval '1 day')::date
         and (s.end_date is null or s.end_date >= (m || '-01')::date)
-     on conflict (subscription_id, month) do nothing`,
+     on conflict (subscription_id, month, package_no) do nothing`,
     [list],
     client
   );
+  const subs = await q(
+    `select * from subscriptions where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null`,
+    [],
+    client
+  );
+  const limit = addDays(today(), 7); // a renovação aparece até 7 dias antes
+  for (const s of subs) {
+    for (const p of await packagesFor(s, client)) {
+      if (!list.includes(p.month) || p.start > limit) continue;
+      await q(
+        `insert into payments (client_id, subscription_id, month, amount, package_no, due_date)
+         values ($1, $2, $3, $4, $5, $6) on conflict (subscription_id, month, package_no) do nothing`,
+        [s.clientId, s.id, p.month, s.price, p.no, p.start],
+        client
+      );
+    }
+  }
 }
 
 export async function ensureMonth(month) {
-  await Promise.all([ensureAppointments(monthFirst(month), monthLast(month)), ensurePayments(month)]);
+  await ensureAppointments(monthFirst(month), monthLast(month));
+  await ensurePayments(month);
 }
 
 export async function ensureRange(from, to) {
   const months = [];
   for (let m = from.slice(0, 7), i = 0; m <= to.slice(0, 7) && i < 24; i++, m = shiftMonth(m, 1)) months.push(m);
-  await Promise.all([ensureAppointments(from, to), ensurePayments(months)]);
+  await ensureAppointments(from, to);
+  await ensurePayments(months);
 }
 
 // ---------- realocação ----------
@@ -202,7 +181,7 @@ const CLIENT_SQL = `
   select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at,
          exists (select 1 from push_subscriptions ps where ps.user_id = u.id) as push_enabled,
          (select row_to_json(x) from (
-            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay", s.cuts_per_cycle as "cutsPerCycle",
+            select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay", s.cuts_per_cycle as "cutsPerCycle", s.billing_mode as "billingMode",
                    s.default_service_id as "defaultServiceId", s.start_date as "startDate", s.end_date as "endDate",
                    s.status, coalesce(p.name, '') as "planName", coalesce(b.name, '') as "barberName"
               from subscriptions s
@@ -226,8 +205,10 @@ export async function listClients() {
 export async function getClient(id) {
   const c = await one(`${CLIENT_SQL} and u.id = $3`, [today(), currentMonth(), id]);
   if (c?.subscription) {
-    c.nextDue = await nextDueFor(c.subscription);
-    c.cycle = await cycleInfo(c.subscription);
+    await ensureAppointments(today(), addDays(today(), 42)); // para enxergar a próxima renovação
+    const packs = await packagesFor(c.subscription);
+    c.nextDue = await nextDueFor(c.subscription, null, packs);
+    c.cycle = await packageInfo(c.subscription, packs);
   }
   return c;
 }
@@ -238,12 +219,13 @@ export const dueDate = (month, dueDay) => `${month}-${pad(Math.min(Number(dueDay
 const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000);
 
 /** Próximo vencimento ainda não pago de uma assinatura (este mês ou o próximo). */
-export async function nextDueFor(sub, allPays) {
+export async function nextDueFor(sub, allPays, packs) {
   if (!sub || sub.status !== 'active') return null;
   const t = today();
   const pays = allPays
     ? allPays.filter((p) => p.subscriptionId === sub.id)
-    : await q(`select subscription_id, month, status, id, amount from payments where subscription_id = $1 and month >= $2`, [sub.id, shiftMonth(currentMonth(), -3)]);
+    : await q(`select subscription_id, month, status, id, amount, package_no, due_date from payments where subscription_id = $1 and month >= $2`, [sub.id, shiftMonth(currentMonth(), -3)]);
+  if (isPackage(sub)) return nextPackageDue(sub, pays, packs || (await packagesFor(sub)));
   // vencida e não paga (meses anteriores ou este)
   const overdue = pays
     .filter((p) => p.status === 'pending' && dueDate(p.month, sub.dueDay) < t)
@@ -262,15 +244,33 @@ export async function nextDueFor(sub, allPays) {
   return null;
 }
 
+/** Pacote: renovação vence no 1º corte de cada pacote (o pacote 1 vence no início). */
+function nextPackageDue(sub, pays, packs) {
+  const t = today();
+  const payOf = (p) => pays.find((x) => Number(x.packageNo) === p.no && x.month === p.month);
+  for (const p of packs) {
+    const pay = payOf(p);
+    if (pay?.status === 'paid') continue;
+    if (p.start < t && pay) {
+      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay.amount), paymentId: pay.id, overdue: true, package: true };
+    }
+    if (p.start >= t) {
+      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay?.amount ?? sub.price), paymentId: pay?.id || null, overdue: false, package: true };
+    }
+  }
+  return null;
+}
+
 /** Vencidos (não pagos) e vencimentos dos próximos `days` dias. */
 export async function dueList(days = 7) {
   const subs = await q(
-    `select s.id, s.client_id, s.price, s.due_day, s.status, u.name, u.phone, coalesce(p.name, '') as plan_name
+    `select s.id, s.client_id, s.price, s.due_day, s.status, s.billing_mode, s.cuts_per_cycle, s.start_date, u.name, u.phone, coalesce(p.name, '') as plan_name
        from subscriptions s join users u on u.id = s.client_id left join plans p on p.id = s.plan_id
       where s.status = 'active'`
   );
+  await ensureAppointments(today(), addDays(today(), 42));
   const pays = await q(
-    `select subscription_id, month, status, id, amount from payments where month >= $1`,
+    `select subscription_id, month, status, id, amount, package_no, due_date from payments where month >= $1`,
     [shiftMonth(currentMonth(), -3)]
   );
   const t = today();
@@ -297,7 +297,7 @@ export async function clientHistory(clientId) {
     q('select * from payments where client_id = $1 order by month desc limit 60', [clientId]),
     one(`select due_day from subscriptions where client_id = $1 order by (status <> 'canceled') desc, start_date desc limit 1`, [clientId]),
   ]);
-  for (const p of payments) p.dueDate = dueDate(p.month, sub?.dueDay);
+  for (const p of payments) p.dueDate = p.dueDate || dueDate(p.month, sub?.dueDay);
   const done = cuts.filter((c) => c.status === 'done').length;
   const missed = cuts.length - done;
   const paid = payments.filter((p) => p.status === 'paid').reduce((s, p) => s + Number(p.amount), 0);
@@ -326,7 +326,18 @@ export async function clientMonth(clientId, month) {
     if (appointment ? !appointment.date.startsWith(month) : !wk.startsWith(month)) continue;
     weeks.push({ weekKey: wk, weekEnd: addDays(wk, 6), appointment, isCurrent: weekKey(t) === wk });
   }
-  const payment = await one('select * from payments where client_id = $1 and month = $2', [clientId, month]);
+  // pacote: marca cada corte com "pacote N · corte X/Y"
+  const sub = await one(`select * from subscriptions where client_id = $1 order by (status <> 'canceled') desc, start_date desc limit 1`, [clientId]);
+  if (isPackage(sub)) {
+    const where = new Map();
+    for (const p of await packagesFor(sub)) for (const c of p.cuts) where.set(c.id, { no: p.no, pos: c.pos, size: p.size });
+    for (const w of weeks) if (w.appointment) w.appointment.pkg = where.get(w.appointment.id) || null;
+  }
+  // se houver mais de uma cobrança no mês (dois pacotes), mostra a pendente primeiro
+  const payment = await one(
+    `select * from payments where client_id = $1 and month = $2 order by (status = 'pending') desc, package_no limit 1`,
+    [clientId, month]
+  );
   return { month, weeks, payment };
 }
 
@@ -354,7 +365,10 @@ export async function monthReport(month) {
     const done = mine.filter((a) => a.status === 'done');
     const missed = mine.filter((a) => a.status === 'missed' || (a.status === 'scheduled' && a.date < t));
     const upcoming = mine.filter((a) => a.status === 'scheduled' && a.date >= t);
-    const pay = pays.find((p) => p.clientId === sub.clientId);
+    const myPays = pays.filter((p) => p.clientId === sub.clientId);
+    const pay = myPays.find((p) => p.status !== 'paid') || myPays[0];
+    const expected = myPays.length ? myPays.reduce((acc, p) => acc + Number(p.amount), 0) : (sub.billingMode === 'package' ? 0 : Number(sub.price));
+    const paidSum = myPays.filter((p) => p.status === 'paid').reduce((acc, p) => acc + Number(p.amount), 0);
     const servicesUsed = {};
     for (const a of done) {
       const n = services.find((s) => s.id === a.serviceId)?.name || 'Sem serviço';
@@ -378,10 +392,12 @@ export async function monthReport(month) {
       datesDone: done.map((a) => a.date).sort(),
       servicesUsed,
       productsTotal: mine.reduce((s, a) => s + Number(a.productsTotal || 0), 0),
-      paymentStatus: pay?.status || 'none',
+      paymentStatus: !myPays.length ? 'none' : myPays.every((p) => p.status === 'paid') ? 'paid' : 'pending',
       paymentId: pay?.id || null,
       paidAt: pay?.paidAt || null,
-      paid: pay?.status === 'paid' ? Number(pay.amount) : 0,
+      paid: paidSum,
+      expected,
+      packages: myPays.filter((p) => Number(p.packageNo) > 0).length,
     };
   });
   rows.sort((a, b) => a.name.localeCompare(b.name));
@@ -390,7 +406,7 @@ export async function monthReport(month) {
   const totals = rows.reduce(
     (s, r) => ({
       clients: s.clients + 1,
-      expected: s.expected + r.price,
+      expected: s.expected + r.expected,
       paid: s.paid + r.paid,
       done: s.done + r.done,
       missed: s.missed + r.missed,

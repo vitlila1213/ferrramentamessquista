@@ -107,7 +107,7 @@ export async function runReminders() {
       if (d.daysLeft !== 3 && d.daysLeft !== 0) continue;
       const fresh = await q(
         'insert into notification_log (key) values ($1) on conflict do nothing returning key',
-        [`due${d.daysLeft}-${d.clientId}-${d.month}`]
+        [`due${d.daysLeft}-${d.clientId}-${d.month}-${d.packageNo || 0}`]
       );
       if (!fresh.length) continue;
       sent += await sendToUser(d.clientId, {
