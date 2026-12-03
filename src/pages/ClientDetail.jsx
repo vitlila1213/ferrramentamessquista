@@ -37,6 +37,16 @@ export default function ClientDetail() {
   const appts = (md.data?.weeks || []).map((w) => w.appointment).filter((a) => a && a.date.startsWith(month));
   const count = (s) => appts.filter((a) => apptStatus(a) === s).length;
 
+  // pacote: registra o pagamento do pacote em aberto ou a renovação (libera os próximos cortes)
+  const payPackage = async (d) => {
+    try {
+      if (d.paymentId) await api(`/payments/${d.paymentId}`, { method: 'POST', body: { status: 'paid', method: 'pix' } });
+      else await api('/payments/renew', { method: 'POST', body: { clientId: id, month: d.month, packageNo: d.packageNo, dueDate: d.dueDate, method: 'pix' } });
+      toast(`Pacote ${d.packageNo} pago ✔`);
+      reloadAll();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+
   const togglePay = async () => {
     const p = md.data.payment;
     try {
@@ -95,6 +105,38 @@ export default function ClientDetail() {
               </span>
             )}
             <span className="small muted">Início {dm(sub.startDate)}</span>
+          </div>
+        )}
+        {sub?.billingMode === 'package' && c.cycle?.cuts?.length > 0 && (
+          <div className="card" style={{ marginTop: 14, '--glass': 'rgba(255,255,255,.03)', '--shadow': '0 0 0 transparent' }}>
+            <div className="row between wrap" style={{ marginBottom: 10 }}>
+              <h3>Pacote {c.cycle.no} · {c.cycle.used} de {c.cycle.size} cortes usados</h3>
+              {isAdmin && c.nextDue?.package && (
+                <button className="btn sm success" onClick={() => payPackage(c.nextDue)}>
+                  {c.nextDue.packageNo > c.cycle.no ? `Renovar (pacote ${c.nextDue.packageNo} pago)` : `Pacote ${c.nextDue.packageNo} pago`}
+                </button>
+              )}
+            </div>
+            <div className="row wrap" style={{ gap: 8 }}>
+              {c.cycle.cuts.map((ct) => {
+                const st = STATUS[apptStatus(ct)];
+                return (
+                  <span key={ct.date} className={`badge ${st.cls}`} title={st.label}>
+                    {ct.pos}º · {dm(ct.date)} · {st.label}
+                  </span>
+                );
+              })}
+              {Array.from({ length: Math.max(0, c.cycle.size - c.cycle.cuts.length) }, (_, i) => (
+                <span key={`f${i}`} className="badge">{c.cycle.cuts.length + i + 1}º · a agendar</span>
+              ))}
+            </div>
+            <p className="tiny muted" style={{ marginTop: 10 }}>
+              {c.cycle.renewed
+                ? `Próximo pacote já liberado: começa em ${dm(c.cycle.nextRenewal)}.`
+                : c.cycle.nextRenewal
+                  ? `Depois do ${c.cycle.size}º corte, os próximos só entram na agenda quando a renovação for paga (próximo corte seria em ${dm(c.cycle.nextRenewal)}).`
+                  : 'Os próximos cortes entram na agenda quando o cliente renovar o pacote.'}
+            </p>
           </div>
         )}
         {sub && c.nextDue && (

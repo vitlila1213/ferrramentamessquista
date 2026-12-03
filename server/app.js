@@ -5,7 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
-  weekKey, addDays, clientHistory, backfillFromStart,
+  weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -519,6 +519,8 @@ app.post('/api/payments/renew', ADMIN, wrap(async (req, res) => {
      returning *`,
     [clientId, sub.id, month, sub.price, method || 'pix', pkg, isDate(dueDate) ? dueDate : null]
   );
+  // pacote renovado: libera os cortes do novo pacote na agenda
+  await ensureAppointments(today(), today(), null, sub.id);
   res.json(p);
 }));
 
@@ -534,6 +536,8 @@ app.post('/api/payments/:id', ADMIN, wrap(async (req, res) => {
     [req.params.id, ['paid', 'pending'].includes(status) ? status : null, method || 'pix', amount !== undefined ? Number(amount) : null]
   );
   if (!p) throw fail(404, 'Cobrança não encontrada.');
+  // pacote: pagar/estornar libera ou tira os cortes do pacote na agenda
+  if (Number(p.packageNo) > 0) await ensureAppointments(today(), today(), null, p.subscriptionId);
   res.json(p);
 }));
 

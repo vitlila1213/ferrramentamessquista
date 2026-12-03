@@ -49,6 +49,7 @@ export async function ensureAppointments(from, to, client, subId = null) {
        from subscriptions s
        cross join generate_series($1::date, $2::date, interval '1 day') d
       where s.status <> 'paused'
+        and s.billing_mode <> 'package'
         and (
           d::date = s.start_date
           or (extract(dow from d) = s.weekday and date_trunc('week', d) <> date_trunc('week', s.start_date::timestamp))
@@ -60,6 +61,72 @@ export async function ensureAppointments(from, to, client, subId = null) {
     [from, to, subId],
     client
   );
+  await ensurePackageCuts(client, subId);
+}
+
+/** Data do dia fixo na semana seguinte à da data (ou, se já passou, o próximo dia fixo a partir de hoje). */
+function nextFixedDate(afterDate, weekdayNo) {
+  const wd = Number(weekdayNo);
+  let d = addDays(weekKey(afterDate), 7 + (wd === 0 ? 6 : wd - 1));
+  const t = today();
+  while (d < t) d = addDays(d, 7);
+  return d;
+}
+
+/**
+ * Pacote: agenda só os cortes dos pacotes liberados. O pacote 1 é liberado no cadastro;
+ * os seguintes, quando a renovação é paga. Cortes futuros além disso saem da agenda.
+ */
+async function ensurePackageCuts(client, subId = null) {
+  const subs = await q(
+    `select * from subscriptions where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null
+        and ($1::uuid is null or id = $1)`,
+    [subId],
+    client
+  );
+  const t = today();
+  for (const s of subs) {
+    const size = Number(s.cutsPerCycle);
+    const paid = await q(
+      `select package_no from payments where subscription_id = $1 and status = 'paid' and package_no > 0`,
+      [s.id],
+      client
+    );
+    const released = Math.max(1, ...paid.map((p) => Number(p.packageNo)));
+    const allowed = size * released;
+    const cuts = await q(
+      `select id, date, status, week_key from appointments where subscription_id = $1 and date >= $2::date order by date, time`,
+      [s.id, s.startDate],
+      client
+    );
+    // passou do liberado: tira os cortes futuros ainda não feitos
+    if (cuts.length > allowed) {
+      const extra = cuts.slice(allowed).filter((c) => c.status === 'scheduled' && c.date >= t).map((c) => c.id);
+      if (extra.length) await q('delete from appointments where id = any($1::uuid[])', [extra], client);
+      continue;
+    }
+    // faltam cortes do liberado: agenda semana a semana
+    let count = cuts.length;
+    let last = cuts.at(-1)?.date || null;
+    while (count < allowed) {
+      let d;
+      if (!last) d = s.startDate; // 1º corte = data de início
+      else {
+        d = addDays(weekKey(last), 7 + (Number(s.weekday) === 0 ? 6 : Number(s.weekday) - 1));
+        // renovação paga atrasada: não cria corte no passado, começa no próximo dia fixo
+        if (count >= size && d < t) d = nextFixedDate(last, s.weekday);
+      }
+      if (s.endDate && d > s.endDate) break;
+      await q(
+        `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
+         values ($1, $2, $3, $4, $5, $6, $7) on conflict (subscription_id, week_key) do nothing`,
+        [s.clientId, s.id, d, s.time, weekKey(d), s.defaultServiceId, s.barberId],
+        client
+      );
+      last = d;
+      count++;
+    }
+  }
 }
 
 /**
@@ -136,7 +203,9 @@ export async function packageInfo(sub, packs) {
     used,
     start: current.start,
     lastCut: current.cuts.length === current.size ? current.end : null,
-    nextRenewal: next ? next.start : null,
+    nextRenewal: next ? next.start : current.cuts.length === current.size ? nextFixedDate(current.end, sub.weekday) : null,
+    renewed: !!next,
+    cuts: current.cuts.map((c) => ({ date: c.date, status: c.status, pos: c.pos })),
   };
 }
 
@@ -293,6 +362,12 @@ function nextPackageDue(sub, pays, packs) {
     if (p.start >= t) {
       return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay?.amount ?? sub.price), paymentId: pay?.id || null, overdue: false, package: true };
     }
+  }
+  // todos os pacotes liberados estão pagos: a próxima renovação é no dia fixo depois do último corte
+  const lastPack = packs.at(-1);
+  if (lastPack && lastPack.cuts.length === lastPack.size) {
+    const d = nextFixedDate(lastPack.end, sub.weekday);
+    return { month: d.slice(0, 7), packageNo: lastPack.no + 1, dueDate: d, daysLeft: daysBetween(t, d), amount: Number(sub.price), paymentId: null, overdue: false, package: true };
   }
   return null;
 }
