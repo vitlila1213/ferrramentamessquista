@@ -192,6 +192,17 @@ app.put('/api/team/:id', ADMIN, wrap(async (req, res) => {
 }));
 
 // ---------- clientes de assinatura ----------
+/** Telefone já usado por outra pessoa? (o login aceita telefone, então ele precisa ser único) */
+async function assertPhoneFree(phone, exceptId = null) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 8) return;
+  const other = await one(
+    `select name from users where regexp_replace(phone, '\\D', '', 'g') = $1 and ($2::uuid is null or id <> $2) limit 1`,
+    [digits, exceptId]
+  );
+  if (other) throw fail(400, `Este telefone já é de ${other.name.trim()}. Use outro telefone.`);
+}
+
 // Clientes (com valores) só para o administrador; o barbeiro vê apenas a própria agenda.
 app.get('/api/clients', STAFF, wrap(async (req, res) => {
   await ensureMonth(currentMonth());
@@ -261,6 +272,7 @@ app.post('/api/clients', STAFF, wrap(async (req, res) => {
   if (!name) throw fail(400, 'Informe o nome do cliente.');
   if (!email && !phone) throw fail(400, 'Informe e-mail ou telefone (usado para o login do cliente).');
   if (email && (await one('select 1 from users where lower(email) = lower($1)', [email]))) throw fail(400, 'E-mail já cadastrado.');
+  await assertPhoneFree(phone);
   const plan = await validateSub(req.body);
   const due = parseDueDay(dueDay, startDate);
   const billing = parseBilling(req.body);
@@ -292,6 +304,7 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
   if (email && email.toLowerCase() !== c.email && (await one('select 1 from users where lower(email) = lower($1) and id <> $2', [email, c.id]))) {
     throw fail(400, 'E-mail já cadastrado.');
   }
+  if (phone !== undefined && phone !== c.phone) await assertPhoneFree(phone, c.id);
   let backfillSub = null;
   await tx(async (cl) => {
     await q(
@@ -364,6 +377,10 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
     // forma de cobrança, pacote ou início mudaram: refaz as cobranças em aberto (as pagas ficam)
     if (next.startDate !== sub.startDate || next.billingMode !== sub.billingMode || next.cutsPerCycle !== sub.cutsPerCycle) {
       await q(`delete from payments where subscription_id = $1 and status = 'pending'`, [sub.id], cl);
+    }
+    // valor/plano mudou: as cobranças em aberto passam a usar o valor novo (as pagas ficam como foram)
+    if (Number(next.price) !== Number(sub.price)) {
+      await q(`update payments set amount = $2 where subscription_id = $1 and status = 'pending'`, [sub.id, next.price], cl);
     }
   });
   // início foi para o passado: cria os cortes que faltam desde o início (já como realizados)

@@ -28,6 +28,7 @@ export default function ClientHome() {
       <div>
         <h1>Olá, {client.name.split(' ')[0]} 👋</h1>
         <div className="sub muted">Seu clube de assinatura na Barbearia Mesquita</div>
+        <div className="tiny faint" style={{ marginTop: 2 }}>Conta: {client.email || client.phone}</div>
       </div>
 
       {next ? (
