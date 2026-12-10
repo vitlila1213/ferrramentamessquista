@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useAuth, ROLE_LABEL } from '../auth.jsx';
 import { Avatar, ErrorBox, Field, Icon, Loading, Modal, PasswordInput, useLoad, useToast } from '../ui.jsx';
 import { invalidateCatalog } from '../components/useCatalog.js';
+import { matches, SearchInput } from '../components/Search.jsx';
 
 function MemberForm({ member, onClose, onSaved }) {
   const toast = useToast();
@@ -62,6 +63,8 @@ export default function Team() {
   const toast = useToast();
   const { data, loading, error, reload } = useLoad(() => api('/team'), []);
   const [edit, setEdit] = useState(null);
+  const [query, setQuery] = useState('');
+  const list = (data || []).filter((m) => matches(query, m.name, m.email, m.phone, ROLE_LABEL[m.role]));
 
   const toggle = async (m) => {
     try {
@@ -83,11 +86,13 @@ export default function Team() {
       <div className="alert blue small">
         <b>Colaborador</b> vê só a própria agenda, sem valores, e registra os cortes (serviço e produtos). <b>Administrador</b> também remarca, cadastra clientes, catálogo, pagamentos, comissões e vê os relatórios.
       </div>
+      <SearchInput value={query} onChange={setQuery} placeholder="Pesquisar nome, e-mail ou telefone" />
       {error && <ErrorBox error={error} />}
       {loading && !data ? <Loading /> : (
         <div className="card pad-0">
           <div className="list">
-            {(data || []).map((m) => (
+            {list.length === 0 && <div className="empty">Ninguém encontrado para “{query}”.</div>}
+            {list.map((m) => (
               <div key={m.id} className="list-item" style={{ opacity: m.active === false ? 0.5 : 1 }}>
                 <Avatar name={m.name} />
                 <div className="grow">

@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { api, currentMonth, dm, money, monthLabel, WEEKDAYS } from '../api.js';
 import { ErrorBox, Loading, MonthPicker, useLoad } from '../ui.jsx';
+import { matches, SearchInput } from '../components/Search.jsx';
 
 /** Barbeiro: quanto já ganhou de comissão no mês com os cortes de assinatura. */
 export default function Earnings() {
   const [month, setMonth] = useState(currentMonth());
   const { data, loading, error } = useLoad(() => api(`/me/earnings?month=${month}`), [month]);
+  const [query, setQuery] = useState('');
   const pct = data?.commissionPercent;
+  const rows = (data?.rows || []).filter((r) => matches(query, r.clientName, r.serviceName, ...(r.extras || []), dm(r.date)));
 
   return (
     <div className="stack">
@@ -37,11 +40,12 @@ export default function Earnings() {
             </div>
           )}
 
+          <SearchInput value={query} onChange={setQuery} placeholder="Pesquisar cliente, serviço ou data" />
           <div className="card pad-0">
             <div style={{ padding: '16px 18px 4px' }}><h2>Cortes que contaram</h2></div>
             <div className="list">
-              {data.rows.length === 0 && <div className="empty">Nenhum corte realizado neste mês ainda.</div>}
-              {data.rows.map((r) => (
+              {rows.length === 0 && <div className="empty">{query ? `Nada encontrado para “${query}”.` : 'Nenhum corte realizado neste mês ainda.'}</div>}
+              {rows.map((r) => (
                 <div key={r.id} className="list-item">
                   <div className="timebox">{dm(r.date)}</div>
                   <div className="grow">

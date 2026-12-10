@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api, money } from '../api.js';
 import { ErrorBox, Field, Icon, Loading, Modal, useLoad, useToast } from '../ui.jsx';
 import { invalidateCatalog } from '../components/useCatalog.js';
+import { matches, SearchInput } from '../components/Search.jsx';
 
 const KINDS = {
   plans: {
@@ -61,6 +62,7 @@ export default function Catalog() {
   const toast = useToast();
   const { data, loading, error, reload } = useLoad(() => api(`/${kind}`), [kind]);
   const [edit, setEdit] = useState(null);
+  const [query, setQuery] = useState('');
   const k = KINDS[kind];
 
   const toggle = async (x) => {
@@ -72,7 +74,7 @@ export default function Catalog() {
     } catch (e) { toast(e.message, 'error'); }
   };
 
-  const list = [...(data || [])].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+  const list = (data || []).filter((x) => matches(query, x.name, x.description)).sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
 
   return (
     <div className="stack">
@@ -88,15 +90,16 @@ export default function Catalog() {
         <button className={kind === 'products' ? 'active' : ''} onClick={() => setKind('products')}>Produtos</button>
         <button className={kind === 'plans' ? 'active' : ''} onClick={() => setKind('plans')}>Planos</button>
       </div>
+      <SearchInput value={query} onChange={setQuery} placeholder={`Pesquisar em ${k.title.toLowerCase()}`} />
       {error && <ErrorBox error={error} />}
       {loading && !data ? <Loading /> : (
         <div className="card pad-0">
           <div className="list">
-            {list.length === 0 && <div className="empty">Nenhum item cadastrado.</div>}
+            {list.length === 0 && <div className="empty">{query ? `Nada encontrado para “${query}”.` : 'Nenhum item cadastrado.'}</div>}
             {list.map((x) => (
               <div key={x.id} className="list-item" style={{ opacity: x.active ? 1 : 0.5 }}>
                 <div className="grow">
-                  <div className="ellipsis" style={{ fontWeight: 600 }}>{x.name} {!x.active && <span className="badge">Inativo</span>}</div>
+                  <div style={{ fontWeight: 600 }}>{x.name} {!x.active && <span className="badge">Inativo</span>}</div>
                   <div className="tiny muted ellipsis">{k.sub(x)}</div>
                 </div>
                 <span className="num" style={{ fontWeight: 600 }}>{k.value(x)}</span>

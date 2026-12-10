@@ -4,20 +4,22 @@ import { api, currentMonth, dateLong, money, monthLabel, WEEKDAYS } from '../api
 import { useAuth } from '../auth.jsx';
 import { ErrorBox, Icon, Loading, PayBadge, SubBadge, useLoad } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
+import { BarberSelect, matches, SearchInput } from '../components/Search.jsx';
 
 export default function Clients() {
   const { user } = useAuth();
   const isAdmin = user.role === 'admin';
   const { data, loading, error, reload } = useLoad(() => api('/clients'), []);
   const [q, setQ] = useState('');
+  const [barber, setBarber] = useState('');
   const [status, setStatus] = useState('active');
   const [creating, setCreating] = useState(false);
 
-  const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const list = (data || []).filter((c) => {
-    const st = c.subscription?.status || 'none';
-    if (status !== 'all' && st !== status) return false;
-    return !q || norm(c.name).includes(norm(q)) || (c.phone || '').replace(/\D/g, '').includes(q.replace(/\D/g, '') || '#');
+    const s = c.subscription;
+    if (status !== 'all' && (s?.status || 'none') !== status) return false;
+    if (barber && s?.barberId !== barber) return false;
+    return matches(q, c.name, c.phone, c.email, s?.planName, s?.barberName, s ? WEEKDAYS[s.weekday] : '');
   });
   const counts = (data || []).reduce((m, c) => ({ ...m, [c.subscription?.status || 'none']: (m[c.subscription?.status || 'none'] || 0) + 1 }), {});
 
@@ -34,11 +36,11 @@ export default function Clients() {
         <button className="btn primary" onClick={() => setCreating(true)}><Icon name="plus" />Novo cliente</button>
       </div>
 
+      <div className="filters">
+        <SearchInput value={q} onChange={setQ} placeholder="Pesquisar nome, telefone ou plano" />
+        {isAdmin && <BarberSelect value={barber} onChange={setBarber} />}
+      </div>
       <div className="row wrap">
-        <div className="grow" style={{ position: 'relative', minWidth: 200 }}>
-          <input className="input" placeholder="Buscar por nome ou telefone" value={q} onChange={(e) => setQ(e.target.value)} style={{ paddingLeft: 38 }} />
-          <span style={{ position: 'absolute', left: 12, top: 11, color: 'var(--faint)' }}><Icon name="search" size={18} /></span>
-        </div>
         <div className="tabs" style={{ flex: '0 1 auto' }}>
           {[['active', 'Ativos'], ['paused', 'Pausados'], ['canceled', 'Cancelados'], ['all', 'Todos']].map(([k, l]) => (
             <button key={k} className={status === k ? 'active' : ''} onClick={() => setStatus(k)}>{l}</button>

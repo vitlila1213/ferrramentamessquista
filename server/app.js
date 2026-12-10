@@ -5,7 +5,7 @@ import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
-  weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments,
+  weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -560,7 +560,12 @@ app.post('/api/payments/:id', ADMIN, wrap(async (req, res) => {
 
 // ---------- dashboard e relatórios ----------
 app.get('/api/dashboard', ADMIN, wrap(async (req, res) => res.json(await dashboard(monthQ(req)))));
-app.get('/api/reports', ADMIN, wrap(async (req, res) => res.json(await monthReport(monthQ(req)))));
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const barberQ = (req) => (UUID.test(req.query.barberId || '') ? req.query.barberId : null);
+app.get('/api/reports', ADMIN, wrap(async (req, res) => res.json(await monthReport(monthQ(req), barberQ(req)))));
+
+// O que cada colaborador fez no mês (cortes, serviços, adicionais e comissão).
+app.get('/api/reports/team', ADMIN, wrap(async (req, res) => res.json(await teamReport(monthQ(req), barberQ(req)))));
 
 // Relatório semanal (segunda a domingo): um corte por cliente na semana.
 app.get('/api/reports/week', ADMIN, wrap(async (req, res) => {
@@ -574,10 +579,13 @@ app.get('/api/reports/week', ADMIN, wrap(async (req, res) => {
        from appointment_view v
        join subscriptions s on s.id = v.subscription_id
        left join plans p on p.id = s.plan_id
-       left join payments pay on pay.subscription_id = s.id and pay.month = to_char(v.date, 'YYYY-MM')
-      where v.date between $1::date and $2::date
+       left join lateral (
+         select id, status from payments x
+          where x.subscription_id = s.id and x.month = to_char(v.date, 'YYYY-MM')
+          order by (x.status = 'pending') desc, x.package_no limit 1) pay on true
+      where v.date between $1::date and $2::date and ($3::uuid is null or v.barber_id = $3)
       order by v.date, v.time, v.client_name`,
-    [from, to]
+    [from, to, barberQ(req)]
   );
   for (const r of rows) r.situation = r.status === 'scheduled' ? (r.date < t ? 'missed' : 'upcoming') : r.status;
   const extrasTotal = Math.round(rows.reduce((s, r) => s + Number(r.extrasTotal || 0), 0) * 100) / 100;
@@ -636,7 +644,7 @@ app.get('/api/me/earnings', STAFF, wrap(async (req, res) => {
     id: c.id, date: c.date, time: c.time, clientName: c.clientName, serviceName: c.serviceName || 'Corte',
     extras: (c.extras || []).map((x) => x.name),
     // comissão sobre o serviço do corte + os adicionais que ele fez
-    commission: pct == null ? null : r2(((Number(c.servicePrice || 0) + (c.extras || []).reduce((acc, x) => acc + Number(x.commissionBase || 0), 0)) * pct) / 100),
+    commission: cutCommission(c, pct),
   }));
   const total = rows.reduce((acc, r) => acc + (r.commission || 0), 0);
   const upcoming = await one(

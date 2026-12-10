@@ -6,6 +6,7 @@ import { Avatar, ErrorBox, Field, Icon, Loading, Modal, MonthPicker, PayBadge, S
 import ClientForm from '../components/ClientForm.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
+import { matches, SearchInput } from '../components/Search.jsx';
 
 export default function ClientDetail() {
   const { id } = useParams();
@@ -17,6 +18,9 @@ export default function ClientDetail() {
   const md = useLoad(() => api(`/clients/${id}/month?month=${month}`), [id, month]);
   const hist = useLoad(() => api(`/clients/${id}/history`), [id]);
   const [histTab, setHistTab] = useState('cuts');
+  const [histQuery, setHistQuery] = useState('');
+  const histCuts = (hist.data?.cuts || []).filter((a) => matches(histQuery, a.serviceName, a.barberName, dm(a.date), STATUS[apptStatus(a)].label, ...(a.extras || []).map((x) => x.name)));
+  const histPays = (hist.data?.payments || []).filter((p) => matches(histQuery, monthLabel(p.month), p.method, p.status === 'paid' ? 'Pago' : 'Pendente'));
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState(null);
 
@@ -190,6 +194,7 @@ export default function ClientDetail() {
           <button className={histTab === 'pays' ? 'active' : ''} onClick={() => setHistTab('pays')}>Pagamentos</button>
         </div>
       </div>
+      <SearchInput value={histQuery} onChange={setHistQuery} placeholder={histTab === 'cuts' ? 'Pesquisar serviço, barbeiro ou data' : 'Pesquisar mês ou situação'} />
       {hist.error && <ErrorBox error={hist.error} />}
       {!hist.data ? <Loading /> : (
         <div className="card pad-0">
@@ -199,8 +204,8 @@ export default function ClientDetail() {
             <span className="small">Total pago <b className="gold">{money(hist.data.totals.paid)}</b></span>
           </div>
           <div className="list">
-            {histTab === 'cuts' && hist.data.cuts.length === 0 && <div className="empty">Nenhum corte ainda.</div>}
-            {histTab === 'cuts' && hist.data.cuts.map((a) => {
+            {histTab === 'cuts' && histCuts.length === 0 && <div className="empty">{histQuery ? 'Nada encontrado.' : 'Nenhum corte ainda.'}</div>}
+            {histTab === 'cuts' && histCuts.map((a) => {
               const st = STATUS[apptStatus(a)];
               return (
                 <div key={a.id} className="list-item">
@@ -213,8 +218,8 @@ export default function ClientDetail() {
                 </div>
               );
             })}
-            {histTab === 'pays' && hist.data.payments.length === 0 && <div className="empty">Nenhuma mensalidade ainda.</div>}
-            {histTab === 'pays' && hist.data.payments.map((p) => (
+            {histTab === 'pays' && histPays.length === 0 && <div className="empty">{histQuery ? 'Nada encontrado.' : 'Nenhuma mensalidade ainda.'}</div>}
+            {histTab === 'pays' && histPays.map((p) => (
               <div key={p.id} className="list-item">
                 <div className="grow">
                   <div style={{ fontWeight: 600 }}>{monthLabel(p.month)}</div>

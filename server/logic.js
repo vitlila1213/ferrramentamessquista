@@ -84,21 +84,23 @@ async function ensurePackageCuts(client, subId = null) {
     [subId],
     client
   );
+  if (!subs.length) return;
   const t = today();
+  const [cutsBySub, paid] = await Promise.all([
+    cutsOf(subs, client),
+    q(
+      `select subscription_id, max(package_no)::int as last from payments
+        where status = 'paid' and package_no > 0 and subscription_id = any($1::uuid[]) group by 1`,
+      [subs.map((s) => s.id)],
+      client
+    ),
+  ]);
+  const lastPaid = new Map(paid.map((p) => [p.subscriptionId, p.last]));
   for (const s of subs) {
     const size = Number(s.cutsPerCycle);
-    const paid = await q(
-      `select package_no from payments where subscription_id = $1 and status = 'paid' and package_no > 0`,
-      [s.id],
-      client
-    );
-    const released = Math.max(1, ...paid.map((p) => Number(p.packageNo)));
+    const released = Math.max(1, lastPaid.get(s.id) || 1);
     const allowed = size * released;
-    const cuts = await q(
-      `select id, date, status, week_key from appointments where subscription_id = $1 and date >= $2::date order by date, time`,
-      [s.id, s.startDate],
-      client
-    );
+    const cuts = cutsBySub.get(s.id) || [];
     // passou do liberado: tira os cortes futuros ainda não feitos
     if (cuts.length > allowed) {
       const extra = cuts.slice(allowed).filter((c) => c.status === 'scheduled' && c.date >= t).map((c) => c.id);
@@ -164,15 +166,29 @@ export async function backfillFromStart(subId) {
 // A renovação vence no 1º corte do pacote seguinte.
 export const isPackage = (sub) => sub?.billingMode === 'package' && Number(sub?.cutsPerCycle) > 0;
 
-/** Lista os pacotes de uma assinatura com os cortes de cada um. */
-export async function packagesFor(sub, client) {
-  if (!isPackage(sub)) return [];
-  const size = Number(sub.cutsPerCycle);
-  const cuts = await q(
-    `select id, date, time, status from appointments where subscription_id = $1 and date >= $2::date order by date, time`,
-    [sub.id, sub.startDate],
+/** Cortes (a partir do início) de várias assinaturas de uma vez: Map id da assinatura -> cortes em ordem. */
+async function cutsOf(subs, client) {
+  const rows = await q(
+    `select a.id, a.subscription_id, a.date, a.time, a.status, a.week_key
+       from appointments a join subscriptions s on s.id = a.subscription_id
+      where a.subscription_id = any($1::uuid[]) and a.date >= s.start_date
+      order by a.date, a.time`,
+    [subs.map((s) => s.id)],
     client
   );
+  const map = new Map();
+  for (const r of rows) {
+    if (!map.has(r.subscriptionId)) map.set(r.subscriptionId, []);
+    map.get(r.subscriptionId).push(r);
+  }
+  return map;
+}
+
+/** Lista os pacotes de uma assinatura com os cortes de cada um (`loaded`: cortes já carregados por cutsOf). */
+export async function packagesFor(sub, client, loaded) {
+  if (!isPackage(sub)) return [];
+  const size = Number(sub.cutsPerCycle);
+  const cuts = loaded || (await cutsOf([sub], client)).get(sub.id) || [];
   const packs = [];
   cuts.forEach((c, i) => {
     const no = Math.floor(i / size) + 1;
@@ -230,10 +246,16 @@ export async function ensurePayments(months, client) {
     [],
     client
   );
+  if (!subs.length) return;
   const limit = addDays(today(), 7); // a renovação aparece até 7 dias antes
+  const [cutsBySub, existing] = await Promise.all([
+    cutsOf(subs, client),
+    q('select subscription_id, month, package_no from payments where package_no > 0 and month = any($1::text[])', [list], client),
+  ]);
+  const has = new Set(existing.map((p) => `${p.subscriptionId}|${p.month}|${p.packageNo}`));
   for (const s of subs) {
-    for (const p of await packagesFor(s, client)) {
-      if (!list.includes(p.month) || p.start > limit) continue;
+    for (const p of await packagesFor(s, client, cutsBySub.get(s.id) || [])) {
+      if (!list.includes(p.month) || p.start > limit || has.has(`${s.id}|${p.month}|${p.no}`)) continue;
       await q(
         `insert into payments (client_id, subscription_id, month, amount, package_no, due_date)
          values ($1, $2, $3, $4, $5, $6) on conflict (subscription_id, month, package_no) do nothing`,
@@ -386,8 +408,10 @@ export async function dueList(days = 7) {
   );
   const t = today();
   const out = [];
+  const cutsBySub = await cutsOf(subs.filter(isPackage));
   for (const s of subs) {
-    const n = await nextDueFor({ ...s, status: 'active' }, pays);
+    const sub = { ...s, status: 'active' };
+    const n = await nextDueFor(sub, pays, isPackage(sub) ? await packagesFor(sub, null, cutsBySub.get(s.id) || []) : null);
     if (!n) continue;
     if (n.overdue || n.daysLeft <= days) {
       out.push({ clientId: s.clientId, name: s.name, phone: s.phone, planName: s.planName, ...n });
@@ -453,12 +477,12 @@ export async function clientMonth(clientId, month) {
 }
 
 /** Relatório completo por cliente para o mês. */
-export async function monthReport(month) {
+export async function monthReport(month, barberId = null) {
   await ensureMonth(month);
   const first = monthFirst(month);
   const last = monthLast(month);
   const t = today();
-  const [subs, appts, pays, services] = await Promise.all([
+  const [allSubs, allAppts, pays, services] = await Promise.all([
     q(
       `select distinct on (s.client_id) s.*, u.name, u.phone, coalesce(p.name, '') as plan_name
          from subscriptions s join users u on u.id = s.client_id left join plans p on p.id = s.plan_id
@@ -470,6 +494,9 @@ export async function monthReport(month) {
     q('select * from payments where month = $1', [month]),
     q('select id, name from services'),
   ]);
+  // filtro por colaborador: só os cortes dele e os clientes que ele atende no mês
+  const appts = barberId ? allAppts.filter((a) => a.barberId === barberId) : allAppts;
+  const subs = barberId ? allSubs.filter((s) => appts.some((a) => a.clientId === s.clientId)) : allSubs;
 
   const rows = subs.map((sub) => {
     const mine = appts.filter((a) => a.clientId === sub.clientId);
@@ -538,6 +565,73 @@ export async function monthReport(month) {
   const due = totals.done + totals.missed;
   totals.attendance = due ? Math.round((totals.done / due) * 100) : null;
   return { month, rows, totals };
+}
+
+// ---------- por colaborador ----------
+const cents = (v) => Math.round(Number(v || 0) * 100) / 100;
+
+/** Comissão de um corte: % sobre o serviço + os adicionais (mesma conta em "Meus ganhos" e no relatório do admin). */
+export function cutCommission(cut, pct) {
+  if (pct === null || pct === undefined) return null;
+  const extras = (cut.extras || []).reduce((acc, x) => acc + Number(x.commissionBase || 0), 0);
+  return cents(((Number(cut.servicePrice || 0) + extras) * Number(pct)) / 100);
+}
+
+/** O que cada colaborador fez no mês. Com barberId, traz também a lista de cortes dele. */
+export async function teamReport(month, barberId = null) {
+  await ensureMonth(month);
+  const t = today();
+  const [staff, cuts] = await Promise.all([
+    q(`select id, name, role, active, commission_percent from users where role <> 'client' order by name`),
+    q('select * from appointment_view where date between $1::date and $2::date order by date, time', [monthFirst(month), monthLast(month)]),
+  ]);
+  const summary = (person) => {
+    const mine = cuts.filter((c) => c.barberId === person.id);
+    const done = mine.filter((c) => c.status === 'done');
+    const pct = person.commissionPercent;
+    const sum = (list, f) => cents(list.reduce((acc, c) => acc + Number(f(c) || 0), 0));
+    return {
+      id: person.id,
+      name: person.name,
+      role: person.role,
+      active: person.active,
+      commissionPercent: pct === null ? null : Number(pct),
+      total: mine.length,
+      done: done.length,
+      missed: mine.filter((c) => c.status === 'missed').length,
+      unmarked: mine.filter((c) => c.status === 'scheduled' && c.date < t).length,
+      upcoming: mine.filter((c) => c.status === 'scheduled' && c.date >= t).length,
+      clients: new Set(mine.map((c) => c.clientId)).size,
+      withoutService: done.filter((c) => !c.serviceId).length,
+      servicesValue: sum(done, (c) => c.servicePrice),
+      extrasValue: sum(done, (c) => c.extrasTotal),
+      productsValue: sum(done, (c) => c.productsTotal),
+      commission: pct === null ? null : sum(done, (c) => cutCommission(c, pct)),
+    };
+  };
+  const people = staff.map(summary).filter((p) => p.total > 0 || (p.active && p.role === 'collaborator'));
+  const person = barberId ? staff.find((s) => s.id === barberId) : null;
+  return {
+    month,
+    people,
+    noBarber: cuts.filter((c) => !c.barberId).length,
+    cuts: person
+      ? cuts.filter((c) => c.barberId === person.id).map((c) => ({
+        id: c.id,
+        date: c.date,
+        time: c.time,
+        status: c.status,
+        clientId: c.clientId,
+        clientName: c.clientName,
+        serviceName: c.serviceName || '',
+        servicePrice: c.servicePrice,
+        extras: (c.extras || []).map((x) => x.name),
+        extrasTotal: c.extrasTotal,
+        productsTotal: c.productsTotal,
+        commission: c.status === 'done' ? cutCommission(c, person.commissionPercent) : null,
+      }))
+      : [],
+  };
 }
 
 export async function dashboard(month) {

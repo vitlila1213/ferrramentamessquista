@@ -4,10 +4,11 @@ import { useAuth } from '../auth.jsx';
 import { ErrorBox, Icon, Loading, StatusBadge, useLoad } from '../ui.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import { useCatalog } from '../components/useCatalog.js';
+import { BarberSelect, matches, SearchInput } from '../components/Search.jsx';
 
 export default function Agenda() {
   const { user } = useAuth();
-  const { barbers, closedWeekdays } = useCatalog();
+  const { closedWeekdays } = useCatalog();
   const isBarber = user.role === 'collaborator';
   const isClosed = (d) => closedWeekdays.includes(parseISO(d).getDay());
   const t = todayISO();
@@ -15,6 +16,7 @@ export default function Agenda() {
   const [day, setDay] = useState(t);
   const [view, setView] = useState('day');
   const [barber, setBarber] = useState(isBarber ? user.id : '');
+  const [query, setQuery] = useState('');
   const [open, setOpen] = useState(null);
 
   const to = addDays(wk, 6);
@@ -35,7 +37,12 @@ export default function Agenda() {
     setWk(nw);
     setDay(n === 0 ? t : nw);
   };
-  const list = view === 'day' ? byDay[day] || [] : data || [];
+  // pesquisando, procura na semana inteira (mesmo na visão por dia)
+  const searching = query.trim() !== '';
+  const grouped = searching || view === 'week';
+  const list = searching
+    ? (data || []).filter((a) => matches(query, a.clientName, a.clientPhone, a.serviceName, a.barberName, a.time))
+    : view === 'day' ? byDay[day] || [] : data || [];
   const stats = (data || []).reduce((s, a) => ({ ...s, [a.status]: (s[a.status] || 0) + 1 }), {});
 
   return (
@@ -57,12 +64,11 @@ export default function Agenda() {
           <button className={view === 'day' ? 'active' : ''} onClick={() => setView('day')}>Por dia</button>
           <button className={view === 'week' ? 'active' : ''} onClick={() => setView('week')}>Semana toda</button>
         </div>
-        {!isBarber && (
-          <select className="input" style={{ width: 'auto', minWidth: 180 }} value={barber} onChange={(e) => setBarber(e.target.value)}>
-            <option value="">Todos os barbeiros</option>
-            {barbers.map((b) => <option key={b.id} value={b.id}>{b.id === user.id ? `${b.name} (eu)` : b.name}</option>)}
-          </select>
-        )}
+      </div>
+
+      <div className="filters">
+        <SearchInput value={query} onChange={setQuery} placeholder="Pesquisar cliente ou serviço" />
+        {!isBarber && <BarberSelect value={barber} onChange={setBarber} />}
       </div>
 
       <p className="tiny muted" style={{ margin: '-4px 2px 0' }}>
@@ -71,7 +77,7 @@ export default function Agenda() {
           : 'Toque num corte para registrar, escolher o serviço ou remarcar o dia (dentro da mesma semana).'}
       </p>
 
-      {view === 'day' && (
+      {view === 'day' && !searching && (
         <div className="daystrip">
           {days.map((d) => {
             const closed = isClosed(d) && !(byDay[d] || []).length;
@@ -94,14 +100,20 @@ export default function Agenda() {
       {error && <ErrorBox error={error} />}
       {loading && !data ? <Loading /> : (
         <div className="card pad-0">
-          {view === 'day' && <div style={{ padding: '14px 16px 4px' }}><h2>{dateLong(day)}</h2></div>}
+          {searching
+            ? <div style={{ padding: '14px 16px 4px' }}><h2>{list.length} resultado{list.length === 1 ? '' : 's'} de {dm(wk)} a {dm(to)}</h2></div>
+            : view === 'day' && <div style={{ padding: '14px 16px 4px' }}><h2>{dateLong(day)}</h2></div>}
           <div className="list">
             {list.length === 0 && (
-              <div className="empty">{view === 'day' && isClosed(day) ? 'Barbearia fechada neste dia.' : 'Nenhum corte agendado.'}</div>
+              <div className="empty">
+                {searching
+                  ? `Nada encontrado para “${query}” nesta semana. Use as setas para procurar em outra.`
+                  : view === 'day' && isClosed(day) ? 'Barbearia fechada neste dia.' : 'Nenhum corte agendado.'}
+              </div>
             )}
             {list.map((a, i) => (
               <div key={a.id}>
-                {view === 'week' && (i === 0 || list[i - 1].date !== a.date) && (
+                {grouped && (i === 0 || list[i - 1].date !== a.date) && (
                   <div className="small muted" style={{ padding: '12px 16px 4px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em' }}>{dateLong(a.date)}</div>
                 )}
                 <button className="list-item" onClick={() => setOpen(a)}>
