@@ -87,7 +87,7 @@ create table if not exists appointments (
   notified_day timestamptz,
   completed_at timestamptz,
   completed_by uuid references users on delete set null,
-  constraint one_per_week unique (subscription_id, week_key),          -- 1 corte por semana
+  -- 1 corte do próprio cliente por semana: índice one_own_cut_per_week (v7)
   constraint date_in_week check (date between week_key and week_key + 6) -- realocação só na mesma semana
 );
 create index if not exists appointments_date_idx on appointments (date);
@@ -169,7 +169,20 @@ create table if not exists appointment_extras (
 );
 create index if not exists appointment_extras_appt_idx on appointment_extras (appointment_id);
 
-create or replace view appointment_view with (security_invoker = true) as
+-- ---------- v7: corte usado com parente/amigo (convidado) ----------
+-- O cliente corta 1 vez por semana, mas pode usar outro corte do saldo com um convidado.
+-- guest_name preenchido = corte de convidado (fora da regra de 1 por semana, mas desconta do total).
+alter table appointments add column if not exists guest_name text;
+alter table appointments add column if not exists guest_relation text;
+-- plano mensal: corte da semana que foi trocado por este (fica como 'transferred' e some da agenda)
+alter table appointments add column if not exists replaces_id uuid references appointments on delete set null;
+alter table appointments drop constraint if exists appointments_status_check;
+alter table appointments add constraint appointments_status_check check (status in ('scheduled', 'done', 'missed', 'transferred'));
+create unique index if not exists one_own_cut_per_week on appointments (subscription_id, week_key) where guest_name is null;
+alter table appointments drop constraint if exists one_per_week; -- substituída pelo índice acima
+
+drop view if exists appointment_view;
+create view appointment_view with (security_invoker = true) as
 select a.*,
        c.name as client_name,
        c.phone as client_phone,
@@ -197,7 +210,8 @@ left join lateral (
            'commissionBase', case when b.role = 'collaborator' then coalesce(ae.price_collaborator, ae.price) else ae.price end)
            order by ae.created_at) as items
   from appointment_extras ae where ae.appointment_id = a.id
-) x on true;
+) x on true
+where a.status <> 'transferred';
 
 -- Segurança: bloqueia a API REST pública do Supabase para estas tabelas.
 alter table settings enable row level security;

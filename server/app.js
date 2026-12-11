@@ -696,7 +696,7 @@ app.get('/api/health', async (req, res) => {
   const env = { DATABASE_URL: !!process.env.DATABASE_URL, CRON_SECRET: !!process.env.CRON_SECRET };
   try {
     await one('select 1 as ok');
-    res.json({ ok: true, today: today(), env });
+    res.json({ ok: true, today: today(), env, version: (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7) });
   } catch (e) {
     res.status(500).json({ ok: false, env, error: e.code || e.message.replace(/postgres(ql)?:\/\/\S+/g, '[url]') });
   }

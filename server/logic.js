@@ -57,7 +57,7 @@ export async function ensureAppointments(from, to, client, subId = null) {
         and d::date >= s.start_date
         and (s.end_date is null or d::date <= s.end_date)
         and ($3::uuid is null or s.id = $3)
-     on conflict (subscription_id, week_key) do nothing`,
+     on conflict (subscription_id, week_key) where guest_name is null do nothing`,
     [from, to, subId],
     client
   );
@@ -121,7 +121,7 @@ async function ensurePackageCuts(client, subId = null) {
       if (s.endDate && d > s.endDate) break;
       await q(
         `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id)
-         values ($1, $2, $3, $4, $5, $6, $7) on conflict (subscription_id, week_key) do nothing`,
+         values ($1, $2, $3, $4, $5, $6, $7) on conflict (subscription_id, week_key) where guest_name is null do nothing`,
         [s.clientId, s.id, d, s.time, weekKey(d), s.defaultServiceId, s.barberId],
         client
       );

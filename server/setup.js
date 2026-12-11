@@ -16,7 +16,7 @@ async function main() {
     console.log('Apagando tabelas…');
     await rawQuery(`
       drop view if exists appointment_view;
-      drop table if exists push_subscriptions, payments, appointment_products, appointments, subscriptions,
+      drop table if exists push_subscriptions, payments, appointment_products, appointment_extras, notification_log, appointments, subscriptions,
         products, services, plans, sessions, users, settings cascade;`);
   }
   const schema = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'schema.sql'), 'utf8');
