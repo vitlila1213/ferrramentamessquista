@@ -10,6 +10,7 @@ import ClientDetail from './pages/ClientDetail.jsx';
 import Catalog from './pages/Catalog.jsx';
 import Reports from './pages/Reports.jsx';
 import Team from './pages/Team.jsx';
+import TeamMember from './pages/TeamMember.jsx';
 import Settings from './pages/Settings.jsx';
 import ClientHome from './pages/ClientHome.jsx';
 import Earnings from './pages/Earnings.jsx';
@@ -242,6 +243,7 @@ export default function App() {
             <Route path="/catalogo" element={<Catalog />} />
             <Route path="/relatorios" element={<Reports />} />
             <Route path="/equipe" element={<Team />} />
+            <Route path="/equipe/:id" element={<TeamMember />} />
           </>
         )}
         {user.role === 'collaborator' && (

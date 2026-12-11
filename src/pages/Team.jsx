@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import { useAuth, ROLE_LABEL } from '../auth.jsx';
 import { Avatar, ErrorBox, Field, Icon, Loading, Modal, PasswordInput, useLoad, useToast } from '../ui.jsx';
@@ -81,7 +82,10 @@ export default function Team() {
           <h1>Equipe</h1>
           <div className="sub">Administradores e colaboradores com acesso ao sistema</div>
         </div>
-        <button className="btn primary" onClick={() => setEdit({})}><Icon name="plus" />Novo colaborador</button>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <Link to="/equipe/todos" className="btn"><Icon name="users" />Clientes de todos juntos</Link>
+          <button className="btn primary" onClick={() => setEdit({})}><Icon name="plus" />Novo colaborador</button>
+        </div>
       </div>
       <div className="alert blue small">
         <b>Colaborador</b> vê só a própria agenda, sem valores, e registra os cortes (serviço e produtos). <b>Administrador</b> também remarca, cadastra clientes, catálogo, pagamentos, comissões e vê os relatórios.
@@ -94,11 +98,14 @@ export default function Team() {
             {list.length === 0 && <div className="empty">Ninguém encontrado para “{query}”.</div>}
             {list.map((m) => (
               <div key={m.id} className="list-item" style={{ opacity: m.active === false ? 0.5 : 1 }}>
-                <Avatar name={m.name} />
-                <div className="grow">
-                  <div className="ellipsis" style={{ fontWeight: 600 }}>{m.name}{m.id === user.id && ' (você)'}</div>
-                  <div className="tiny muted ellipsis">{m.email} · {ROLE_LABEL[m.role]}</div>
-                </div>
+                <Link to={`/equipe/${m.id}`} className="row grow" style={{ gap: 12, minWidth: 0 }} title="Ver clientes e dias deste colaborador">
+                  <Avatar name={m.name} />
+                  <div className="grow" style={{ minWidth: 0 }}>
+                    <div className="ellipsis" style={{ fontWeight: 600 }}>{m.name}{m.id === user.id && ' (você)'}</div>
+                    <div className="tiny muted ellipsis">{m.email} · {ROLE_LABEL[m.role]}</div>
+                    <div className="tiny gold">Ver clientes e dias ›</div>
+                  </div>
+                </Link>
                 {m.commissionPercent != null && (
                   <span className="badge gold" title="Comissão">{String(m.commissionPercent).replace('.', ',')}%</span>
                 )}

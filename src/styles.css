@@ -473,3 +473,8 @@ button.week:hover { transform: translateY(-2px); }
 .filters .barber-select { flex: 0 1 240px; width: auto; min-width: 180px; }
 @media (max-width: 560px) { .filters .barber-select { flex: 1 1 100%; } }
 .stack > .search { flex: none; } /* sozinha numa coluna: altura normal */
+
+/* perfil do colaborador: um cartão por dia da semana */
+.grid-days { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 1100px) { .grid-days { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid-days { grid-template-columns: 1fr; } }
