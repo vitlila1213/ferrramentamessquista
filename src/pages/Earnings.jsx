@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, currentMonth, dm, money, monthLabel, WEEKDAYS } from '../api.js';
+import { api, apptWho, currentMonth, dm, money, monthLabel, WEEKDAYS } from '../api.js';
 import { ErrorBox, Loading, MonthPicker, useLoad } from '../ui.jsx';
 import { matches, SearchInput } from '../components/Search.jsx';
 
@@ -9,7 +9,7 @@ export default function Earnings() {
   const { data, loading, error } = useLoad(() => api(`/me/earnings?month=${month}`), [month]);
   const [query, setQuery] = useState('');
   const pct = data?.commissionPercent;
-  const rows = (data?.rows || []).filter((r) => matches(query, r.clientName, r.serviceName, ...(r.extras || []), dm(r.date)));
+  const rows = (data?.rows || []).filter((r) => matches(query, r.clientName, r.guestName, r.serviceName, ...(r.extras || []), dm(r.date)));
 
   return (
     <div className="stack">
@@ -49,7 +49,7 @@ export default function Earnings() {
                 <div key={r.id} className="list-item">
                   <div className="timebox">{dm(r.date)}</div>
                   <div className="grow">
-                    <div style={{ fontWeight: 600 }}>{r.clientName}</div>
+                    <div style={{ fontWeight: 600 }}>{apptWho(r)}</div>
                     <div className="tiny muted">{WEEKDAYS[new Date(`${r.date}T12:00`).getDay()]} · {r.time} · {r.serviceName}{r.extras?.length ? ` + ${r.extras.join(', ')}` : ''}</div>
                   </div>
                   {r.commission != null && <span className="num gold" style={{ fontWeight: 700 }}>+ {money(r.commission)}</span>}

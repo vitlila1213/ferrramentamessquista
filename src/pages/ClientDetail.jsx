@@ -6,6 +6,7 @@ import { Avatar, ErrorBox, Field, Icon, Loading, Modal, MonthPicker, PayBadge, S
 import ClientForm from '../components/ClientForm.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
+import GuestCutModal from '../components/GuestCutModal.jsx';
 import { matches, SearchInput } from '../components/Search.jsx';
 
 export default function ClientDetail() {
@@ -19,7 +20,7 @@ export default function ClientDetail() {
   const hist = useLoad(() => api(`/clients/${id}/history`), [id]);
   const [histTab, setHistTab] = useState('cuts');
   const [histQuery, setHistQuery] = useState('');
-  const histCuts = (hist.data?.cuts || []).filter((a) => matches(histQuery, a.serviceName, a.barberName, dm(a.date), STATUS[apptStatus(a)].label, ...(a.extras || []).map((x) => x.name)));
+  const histCuts = (hist.data?.cuts || []).filter((a) => matches(histQuery, a.serviceName, a.guestName, a.barberName, dm(a.date), STATUS[apptStatus(a)].label, ...(a.extras || []).map((x) => x.name)));
   const histPays = (hist.data?.payments || []).filter((p) => matches(histQuery, monthLabel(p.month), p.method, p.status === 'paid' ? 'Pago' : 'Pendente'));
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState(null);
@@ -27,6 +28,7 @@ export default function ClientDetail() {
   const reloadAll = () => { client.reload(); md.reload(); hist.reload(); };
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
+  const [addingGuest, setAddingGuest] = useState(false);
   const [confirmName, setConfirmName] = useState('');
   const removeClient = async () => {
     try {
@@ -109,6 +111,7 @@ export default function ClientDetail() {
               </span>
             )}
             <span className="small muted">Início {dm(sub.startDate)}</span>
+            {sub.status === 'active' && <button className="btn sm" onClick={() => setAddingGuest(true)}><Icon name="users" />Corte com parente ou amigo</button>}
           </div>
         )}
         {sub?.billingMode === 'package' && c.cycle?.cuts?.length > 0 && (
@@ -117,7 +120,7 @@ export default function ClientDetail() {
               <h3>Pacote {c.cycle.no} · {c.cycle.used} de {c.cycle.size} cortes usados</h3>
               {isAdmin && c.nextDue?.package && (
                 <button className="btn sm success" onClick={() => payPackage(c.nextDue)}>
-                  {c.nextDue.packageNo > c.cycle.no ? `Renovar (pacote ${c.nextDue.packageNo} pago)` : `Pacote ${c.nextDue.packageNo} pago`}
+                  {c.nextDue.packageNo > c.cycle.no ? `Renovar: marcar pacote ${c.nextDue.packageNo} como pago` : `Marcar pacote ${c.nextDue.packageNo} como pago`}
                 </button>
               )}
             </div>
@@ -125,8 +128,8 @@ export default function ClientDetail() {
               {c.cycle.cuts.map((ct) => {
                 const st = STATUS[apptStatus(ct)];
                 return (
-                  <span key={ct.date} className={`badge ${st.cls}`} title={st.label}>
-                    {ct.pos}º · {dm(ct.date)} · {st.label}
+                  <span key={ct.pos} className={`badge ${st.cls}`} title={ct.guestName ? `${st.label} · convidado` : st.label}>
+                    {ct.pos}º · {dm(ct.date)} · {st.label}{ct.guestName ? ` · ${ct.guestName}` : ''}
                   </span>
                 );
               })}
@@ -147,7 +150,7 @@ export default function ClientDetail() {
           <div className={`alert ${c.nextDue.overdue ? 'red' : c.nextDue.daysLeft <= 7 ? '' : 'blue'}`} style={{ marginTop: 14 }}>
             {c.nextDue.overdue
               ? `Mensalidade vencida em ${dm(c.nextDue.dueDate)} — ${money(c.nextDue.amount)} em aberto.`
-              : `Próximo vencimento: ${dateLong(c.nextDue.dueDate)} (${c.nextDue.daysLeft === 0 ? 'hoje' : `em ${c.nextDue.daysLeft} dias`}) · vence todo dia ${sub.dueDay}.`}
+              : `Próximo vencimento: ${dateLong(c.nextDue.dueDate)} (${c.nextDue.daysLeft === 0 ? 'hoje' : `em ${c.nextDue.daysLeft} dias`})${sub.billingMode === 'package' ? ' · no 1º corte do próximo pacote.' : ` · vence todo dia ${sub.dueDay}.`}`}
           </div>
         )}
       </div>
@@ -179,6 +182,7 @@ export default function ClientDetail() {
           <div className="card">
             <div className="alert blue" style={{ marginBottom: 12 }}>
               <b>Remarcar só uma semana:</b> toque na semana e use "Remarcar este corte" (dia e horário dentro da mesma semana).{' '}
+              <b>Levou um parente ou amigo:</b> use "Corte com parente ou amigo"; desconta 1 corte do total.{' '}
               <b>Mudar o dia fixo de toda semana:</b>{' '}
               <button className="login-link" onClick={() => setEditing(true)}>editar o cliente</button> e trocar "Dia fixo da semana".
             </div>
@@ -211,7 +215,7 @@ export default function ClientDetail() {
                 <div key={a.id} className="list-item">
                   <div className="timebox">{dm(a.date)}</div>
                   <div className="grow">
-                    <div style={{ fontWeight: 600 }}>{a.serviceName || (a.status === 'done' ? 'Corte' : '—')}</div>
+                    <div style={{ fontWeight: 600 }}>{a.serviceName || (a.status === 'done' ? 'Corte' : '—')}{a.guestName && <span className="gold"> · para {a.guestName}</span>}</div>
                     <div className="tiny muted">{WEEKDAYS[new Date(a.date + 'T12:00').getDay()]} · {a.time}{a.barberName ? ` · ${a.barberName}` : ''}{a.extras?.length ? ` · + ${a.extras.map((x) => x.name).join(', ')} (${money(a.extrasTotal)})` : ''}{Number(a.productsTotal) ? ` · produtos ${money(a.productsTotal)}` : ''}</div>
                   </div>
                   <span className={`badge ${st.cls}`}>{st.label}</span>
@@ -256,8 +260,9 @@ export default function ClientDetail() {
         </Modal>
       )}
 
+      {addingGuest && <GuestCutModal client={{ id: c.id, name: c.name }} onClose={() => setAddingGuest(false)} onSaved={() => { setAddingGuest(false); reloadAll(); }} />}
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}
-      {open && <AppointmentModal appt={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); md.reload(); client.reload(); }} />}
+      {open && <AppointmentModal appt={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); reloadAll(); }} />}
     </div>
   );
 }

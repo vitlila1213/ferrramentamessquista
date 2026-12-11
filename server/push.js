@@ -70,13 +70,13 @@ export async function runReminders() {
       `update appointments set notified_eve = now()
         where date = $1 and status = 'scheduled' and notified_eve is null
           and exists (select 1 from push_subscriptions p where p.user_id = appointments.client_id)
-        returning id, client_id, date, time`,
+        returning id, client_id, date, time, guest_name`,
       [tomorrow]
     );
     for (const a of eve) {
       sent += await sendToUser(a.clientId, {
-        title: 'Amanhã é dia de corte! ✂️',
-        body: `Seu horário na ${shop} é amanhã (${fmtDate(a.date)}) às ${a.time}.`,
+        title: a.guestName ? `Amanhã é o corte de ${a.guestName} ✂️` : 'Amanhã é dia de corte! ✂️',
+        body: `${a.guestName ? 'O' : 'Seu'} horário na ${shop} é amanhã (${fmtDate(a.date)}) às ${a.time}.`,
         url: '/',
         tag: `eve-${a.id}`,
       });
@@ -88,12 +88,12 @@ export async function runReminders() {
       `update appointments set notified_day = now()
         where date = $1 and status = 'scheduled' and notified_day is null and time > $2
           and exists (select 1 from push_subscriptions p where p.user_id = appointments.client_id)
-        returning id, client_id, date, time`,
+        returning id, client_id, date, time, guest_name`,
       [t, nowHM]
     );
     for (const a of day) {
       sent += await sendToUser(a.clientId, {
-        title: 'Hoje é dia de corte! 💈',
+        title: a.guestName ? `Hoje é o corte de ${a.guestName} 💈` : 'Hoje é dia de corte! 💈',
         body: `Te esperamos hoje às ${a.time} na ${shop}.`,
         url: '/',
         tag: `day-${a.id}`,

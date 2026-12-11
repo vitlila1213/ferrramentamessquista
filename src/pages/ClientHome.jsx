@@ -33,7 +33,7 @@ export default function ClientHome() {
 
       {next ? (
         <div className="hero">
-          <div className="small gold" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em' }}>Próximo corte · {when(next.date)}</div>
+          <div className="small gold" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em' }}>{next.guestName ? `Corte de ${next.guestName}` : 'Próximo corte'} · {when(next.date)}</div>
           <div className="big">{dateLong(next.date)}</div>
           <div className="row wrap" style={{ gap: 14 }}>
             <span className="row" style={{ gap: 6 }}><Icon name="clock" size={16} />{next.time}</span>
@@ -93,7 +93,7 @@ export default function ClientHome() {
         </div>
         <div className="progress"><div style={{ width: `${inMonth.length ? (done / inMonth.length) * 100 : 0}%` }} /></div>
         <WeekCards weeks={weeks} />
-        <p className="tiny faint">Seu corte é 1 vez por semana. Precisa mudar o dia? Fale com a barbearia — dá para trocar dentro da mesma semana.</p>
+        <p className="tiny faint">Seu corte é 1 vez por semana. Precisa mudar o dia? Fale com a barbearia — dá para trocar dentro da mesma semana. Quer levar um parente ou amigo? Dá para usar um dos seus cortes com ele, e sai do seu total.</p>
       </div>
 
       {history.length > 0 && (
@@ -104,7 +104,7 @@ export default function ClientHome() {
               <div key={a.id} className="list-item">
                 <div className="timebox">{dm(a.date)}</div>
                 <div className="grow">
-                  <div className="ellipsis" style={{ fontWeight: 600 }}>{a.serviceName || 'Corte'}</div>
+                  <div className="ellipsis" style={{ fontWeight: 600 }}>{a.serviceName || 'Corte'}{a.guestName ? ` · para ${a.guestName}` : ''}</div>
                   <div className="tiny muted">{a.barberName || ''}</div>
                 </div>
                 <span className="badge green">Realizado</span>

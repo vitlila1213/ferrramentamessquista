@@ -5,20 +5,21 @@ import { Icon } from '../ui.jsx';
 export default function WeekCards({ weeks, onOpen }) {
   return (
     <div className="weeks">
-      {weeks.map((w, i) => {
+      {weeks.map((w) => {
         const a = w.appointment;
         const st = a ? STATUS[apptStatus(a)] : null;
         const Tag = onOpen && a ? 'button' : 'div';
         return (
-          <Tag key={w.weekKey} className={`week ${w.isCurrent ? 'current' : ''}`} onClick={onOpen && a ? () => onOpen(a) : undefined}>
+          <Tag key={a?.id || w.weekKey} className={`week ${w.isCurrent ? 'current' : ''}`} onClick={onOpen && a ? () => onOpen(a) : undefined}>
             <div className="row between">
-              <span className="wk">Semana {i + 1}{w.isCurrent ? ' · atual' : ''}</span>
+              <span className="wk">Semana {w.n}{w.isCurrent ? ' · atual' : ''}</span>
               {st && <span className={`badge ${st.cls}`}>{st.label}</span>}
             </div>
             <span className="tiny faint">{dm(w.weekKey)} – {dm(w.weekEnd)}</span>
             {a ? (
               <>
                 <span className="day">{wdShort(a.date)}, {dm(a.date)} · {a.time}</span>
+                {a.guestName && <span className="tiny gold" style={{ fontWeight: 600 }}>Para {a.guestName}{a.guestRelation ? ` · ${a.guestRelation}` : ''}</span>}
                 {a.pkg && (
                   <span className={`tiny ${a.pkg.pos === 1 && a.pkg.no > 1 ? 'gold' : 'muted'}`} style={{ fontWeight: 600 }}>
                     Pacote {a.pkg.no} · corte {a.pkg.pos} de {a.pkg.size}{a.pkg.pos === 1 && a.pkg.no > 1 ? ' · renovação' : ''}
@@ -29,7 +30,7 @@ export default function WeekCards({ weeks, onOpen }) {
                 </span>
               </>
             ) : (
-              <span className="small faint">Sem corte nesta semana</span>
+              <span className="small faint">{w.traded ? 'Corte usado com um convidado' : 'Sem corte nesta semana'}</span>
             )}
           </Tag>
         );

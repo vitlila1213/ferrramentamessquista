@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, addDays, currentMonth, dm, money, monthLabel, parseISO, todayISO, weekStart, WEEKDAYS } from '../api.js';
+import { api, addDays, apptWho, currentMonth, dm, money, monthLabel, parseISO, todayISO, weekStart, WEEKDAYS } from '../api.js';
 import { ErrorBox, Icon, Loading, MonthPicker, PayBadge, useLoad, useToast } from '../ui.jsx';
 import { BarberSelect, matches, SearchInput } from '../components/Search.jsx';
 import { csvNumber, downloadCSV, makeCSV } from '../csv.js';
@@ -98,7 +98,7 @@ function weekCSV(rows, t) {
   const head = ['Data', 'Dia', 'Horário', 'Cliente', 'Telefone', 'Plano', 'Situação', 'Serviço', 'Adicionais', 'Colaborador', 'Valor serviço', 'Produtos (R$)', 'Adicionais (R$)', 'Mensalidade'];
   return makeCSV(head, [
     ...rows.map((r) => [
-      dm(r.date), WEEKDAYS[parseISO(r.date).getDay()], r.time, r.clientName, r.clientPhone, r.planName, situationOf(r).label,
+      dm(r.date), WEEKDAYS[parseISO(r.date).getDay()], r.time, apptWho(r), r.clientPhone, r.planName, situationOf(r).label,
       r.serviceName, (r.extras || []).map((x) => x.name).join(', '), r.barberName, r.serviceName ? csvNumber(r.servicePrice) : '',
       csvNumber(r.productsTotal), csvNumber(r.extrasTotal), payText[r.paymentStatus] || '—',
     ]),
@@ -112,7 +112,7 @@ function WeekReport({ barber, query }) {
   const { data, loading, error } = useLoad(() => api(`/reports/week?start=${start}${barber ? `&barberId=${barber}` : ''}`), [start, barber]);
   const end = addDays(start, 6);
   const isCurrent = start === weekStart(todayISO());
-  const found = (data?.rows || []).filter((r) => matches(query, r.clientName, r.clientPhone, r.planName, r.serviceName, r.barberName, ...(r.extras || []).map((x) => x.name)));
+  const found = (data?.rows || []).filter((r) => matches(query, r.clientName, r.guestName, r.clientPhone, r.planName, r.serviceName, r.barberName, ...(r.extras || []).map((x) => x.name)));
   const rows = found.filter((r) => filter === 'all' || r.situation === filter);
   const t = weekTotals(found);
   const byDay = found.reduce((m, r) => ({ ...m, [r.date]: (m[r.date] || 0) + 1 }), {});
@@ -172,7 +172,7 @@ function WeekReport({ barber, query }) {
                 {rows.map((r) => (
                   <tr key={r.id}>
                     <td className="nowrap">{WEEKDAYS[parseISO(r.date).getDay()].slice(0, 3)} {dm(r.date)} · {r.time}</td>
-                    <td><Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 600 }}>{r.clientName}</Link><div className="tiny muted">{r.clientPhone}</div></td>
+                    <td><Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 600 }}>{apptWho(r)}</Link><div className="tiny muted">{r.clientPhone}</div></td>
                     <td>{r.planName}</td>
                     <td><span className={`badge ${situationOf(r).cls}`}>{situationOf(r).label}</span></td>
                     <td>{r.serviceName || '—'}{r.extras?.length > 0 && <div className="tiny muted">+ {r.extras.map((x) => x.name).join(', ')}</div>}</td>
@@ -191,7 +191,7 @@ function WeekReport({ barber, query }) {
             {rows.map((r) => (
               <div key={r.id} className="card">
                 <div className="row between" style={{ marginBottom: 6 }}>
-                  <Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 700 }}>{r.clientName}</Link>
+                  <Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 700 }}>{apptWho(r)}</Link>
                   <span className={`badge ${situationOf(r).cls}`}>{situationOf(r).label}</span>
                 </div>
                 <div className="small muted">{WEEKDAYS[parseISO(r.date).getDay()]}, {dm(r.date)} · {r.time} · {r.planName}</div>
@@ -273,7 +273,7 @@ function MonthReport({ barber, query, month, setMonth }) {
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.clientId}>
-                    <td><Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 600 }}>{r.name}</Link><div className="tiny muted">{r.phone}</div></td>
+                    <td><Link to={`/clientes/${r.clientId}`} style={{ fontWeight: 600 }}>{r.name}</Link><div className="tiny muted">{r.phone}</div>{r.guestCuts > 0 && <div className="tiny gold">{r.guestCuts} com convidado</div>}</td>
                     <td>{r.planName}</td>
                     <td className="nowrap">{r.weekdayName.slice(0, 3)} {r.time}</td>
                     <td className="right num nowrap">{money(r.price)}</td>
@@ -322,6 +322,7 @@ function MonthReport({ barber, query, month, setMonth }) {
                   <div><div className="num red" style={{ fontWeight: 700 }}>{r.missed}</div><div className="tiny muted">Faltas/s. baixa</div></div>
                   <div><div className="num" style={{ fontWeight: 700 }}>{r.attendance ?? '—'}{r.attendance != null && '%'}</div><div className="tiny muted">Freq.</div></div>
                 </div>
+                {r.guestCuts > 0 && <div className="tiny gold" style={{ marginTop: 8 }}>{r.guestCuts} corte{r.guestCuts === 1 ? '' : 's'} com convidado</div>}
                 {r.datesDone.length > 0 && <div className="tiny muted" style={{ marginTop: 8 }}>Foi em: {r.datesDone.map(dm).join(', ')}</div>}
                 {Object.keys(r.servicesUsed).length > 0 && <div className="tiny muted">Serviços: {Object.entries(r.servicesUsed).map(([k, v]) => `${k} ×${v}`).join(', ')}</div>}
                 {r.productsTotal + (r.extrasTotal || 0) > 0 && <div className="tiny muted">Extras: {money(r.productsTotal + (r.extrasTotal || 0))}</div>}

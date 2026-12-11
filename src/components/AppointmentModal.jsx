@@ -3,6 +3,7 @@ import { api, addDays, dateLong, dm, money, parseISO, todayISO, weekStart } from
 import { useAuth } from '../auth.jsx';
 import { Field, Icon, Modal, StatusBadge, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
+import GuestCutModal from './GuestCutModal.jsx';
 
 export default function AppointmentModal({ appt, onClose, onSaved }) {
   const { user } = useAuth();
@@ -20,6 +21,8 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   // serviços adicionais do corte, cobrados à parte (ex.: bigode)
   const [extras, setExtras] = useState((appt.extras || []).map((x) => ({ serviceId: x.serviceId })).filter((x) => x.serviceId));
   const [busy, setBusy] = useState(false);
+  const [addingGuest, setAddingGuest] = useState(false);
+  const [undoing, setUndoing] = useState(false);
 
   const activeServices = services.filter((s) => s.active || s.id === appt.serviceId);
   const activeProducts = products.filter((p) => p.active);
@@ -60,9 +63,15 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
   const isDone = appt.status === 'done' || appt.status === 'missed';
 
+  const undoGuest = () => run(() => api(`/appointments/${appt.id}/guest`, { method: 'DELETE' }), `Corte devolvido para ${appt.clientName.trim()} ✔`);
+
+  if (addingGuest) {
+    return <GuestCutModal client={{ id: appt.clientId, name: appt.clientName }} date={appt.date} onClose={() => setAddingGuest(false)} onSaved={onSaved} />;
+  }
+
   return (
     <Modal
-      title={appt.clientName}
+      title={appt.guestName || appt.clientName}
       onClose={onClose}
       footer={
         <>
@@ -91,6 +100,28 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
         <StatusBadge appt={appt} />
       </div>
 
+      {appt.guestName ? (
+        <div className="alert">
+          <b>Convidado{appt.guestRelation ? ` (${appt.guestRelation})` : ''} de {appt.clientName.trim()}.</b> Este corte já foi descontado do total do cliente.
+          {appt.status === 'scheduled' && (
+            <div className="row wrap" style={{ marginTop: 10, gap: 8 }}>
+              {undoing ? (
+                <>
+                  <span className="small">Desistir e devolver o corte ao cliente?</span>
+                  <button className="btn sm danger" disabled={busy} onClick={undoGuest}>Sim, devolver</button>
+                  <button className="btn sm" disabled={busy} onClick={() => setUndoing(false)}>Não</button>
+                </>
+              ) : <button className="btn sm" onClick={() => setUndoing(true)}>O convidado não vem mais</button>}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="row between wrap">
+          <span className="small muted">Trouxe um parente ou amigo?</span>
+          <button className="btn sm" onClick={() => setAddingGuest(true)}><Icon name="plus" />Usar mais 1 corte</button>
+        </div>
+      )}
+
       {isAdmin && !isDone && (
         <div className="card" style={{ background: 'var(--surface-2)' }}>
           <h3 style={{ marginBottom: 10 }}>Remarcar este corte</h3>
@@ -106,7 +137,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
               <TimeSelect value={time} onChange={setTime} />
             </Field>
           </div>
-          <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))} (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes.</p>
+          <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.guestName ? ". É o corte do convidado; o do cliente não muda." : " (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes."}</p>
         </div>
       )}
 

@@ -6,6 +6,7 @@ import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
+  guestBalance, useGuestCut, undoGuestCut,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -369,7 +370,8 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
       // o 1º corte é o próprio dia de início: o corte daquela semana vai para essa data
       await q(
         `update appointments set date = $2::date, notified_eve = null, notified_day = null
-          where subscription_id = $1 and week_key = date_trunc('week', $2::date)::date and date <> $2::date`,
+          where subscription_id = $1 and week_key = date_trunc('week', $2::date)::date and date <> $2::date
+            and guest_name is null and status <> 'transferred'`,
         [sub.id, next.startDate], cl
       );
       await q(`delete from appointments where subscription_id = $1 and status = 'scheduled' and date < $2::date`, [sub.id, next.startDate], cl);
@@ -457,12 +459,71 @@ app.put('/api/appointments/:id', STAFF, wrap(async (req, res) => {
   if (moved) {
     const d = parseISO(updated.date);
     await sendToUser(updated.clientId, {
-      title: 'Seu corte foi remarcado 📅',
+      title: updated.guestName ? `O corte de ${updated.guestName} foi remarcado 📅` : 'Seu corte foi remarcado 📅',
       body: `Novo horário: ${WEEKDAYS[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)} às ${updated.time}.`,
       url: '/',
     }).catch(() => {});
   }
   res.json(isBarber(req) ? stripMoney(updated) : updated);
+}));
+
+// ---------- corte com parente ou amigo (desconta do total do cliente) ----------
+const isUUID = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v || '');
+const brDate = (s) => `${s.slice(8, 10)}/${s.slice(5, 7)}`;
+
+async function guestSub(req) {
+  if (!isUUID(req.params.id)) throw fail(404, 'Cliente não encontrado.');
+  const sub = await one(`select * from subscriptions where client_id = $1 and status = 'active' order by start_date desc limit 1`, [req.params.id]);
+  if (!sub) throw fail(400, 'Este cliente não tem assinatura ativa.');
+  if (isBarber(req) && sub.barberId !== req.user.id) throw fail(403, 'Este cliente é de outro barbeiro.');
+  return sub;
+}
+
+app.get('/api/clients/:id/guest-balance', STAFF, wrap(async (req, res) => {
+  const sub = await guestSub(req);
+  res.json({ ...(await guestBalance(sub)), billingMode: sub.billingMode, time: sub.time, barberId: sub.barberId, serviceId: sub.defaultServiceId });
+}));
+
+app.post('/api/clients/:id/guest-cuts', STAFF, wrap(async (req, res) => {
+  const sub = await guestSub(req);
+  const { date, time, takeId, serviceId, status = 'scheduled' } = req.body;
+  const guestName = String(req.body.guestName || '').trim().slice(0, 60);
+  const relation = String(req.body.relation || '').trim().slice(0, 30) || null;
+  if (guestName.length < 2) throw fail(400, 'Informe o nome do parente ou amigo.');
+  if (!isDate(date)) throw fail(400, 'Escolha a data do corte.');
+  if (!isTime(time)) throw fail(400, SLOT_MSG);
+  if (!['scheduled', 'done'].includes(status)) throw fail(400, 'Status inválido.');
+  if (status === 'done' && date > today()) throw fail(400, 'Um corte em data futura não pode entrar como realizado.');
+  if (status === 'done' && !isUUID(serviceId)) throw fail(400, 'Escolha o serviço realizado.');
+  await assertOpenWeekday(parseISO(date).getDay());
+  const balance = await guestBalance(sub);
+  if (!balance.available.length) {
+    throw fail(400, sub.billingMode === 'package'
+      ? 'Não há corte sobrando neste pacote. Renove o pacote para usar com um convidado.'
+      : 'Não há corte sobrando neste mês para usar com um convidado.');
+  }
+  if (date < balance.start || date > balance.end) throw fail(400, `A data precisa estar entre ${brDate(balance.start)} e ${brDate(balance.end)} (${balance.label}).`);
+  const take = takeId ? balance.available.find((c) => c.id === takeId) : balance.available.at(-1);
+  if (!take) throw fail(400, 'Esse corte não está mais disponível para troca. Abra de novo e escolha outro.');
+  const barberId = isBarber(req) ? req.user.id : isUUID(req.body.barberId) ? req.body.barberId : sub.barberId;
+  const made = await useGuestCut(sub, {
+    takeId: take.id, date, time, guestName, relation, status, barberId, userId: req.user.id, serviceId: isUUID(serviceId) ? serviceId : null,
+  });
+  const after = await guestBalance(sub);
+  await sendToUser(sub.clientId, {
+    title: `Corte para ${guestName} ✂️`,
+    body: `${brDate(date)} às ${time}. Desconta 1 corte do seu plano: ${after.available.length === 1 ? 'resta 1 corte seu' : `restam ${after.available.length} cortes seus`}.`,
+    url: '/',
+  }).catch(() => {});
+  res.json({ id: made.id, takenDate: made.takenDate, remaining: after.available.length });
+}));
+
+app.delete('/api/appointments/:id/guest', STAFF, wrap(async (req, res) => {
+  const a = isUUID(req.params.id) ? await getAppointment(req.params.id) : null;
+  if (!a || !a.guestName) throw fail(404, 'Corte de convidado não encontrado.');
+  assertOwn(req, a);
+  await undoGuestCut(a);
+  res.json({ ok: true });
 }));
 
 app.post('/api/appointments/:id/status', STAFF, wrap(async (req, res) => {
@@ -635,13 +696,13 @@ app.get('/api/me/earnings', STAFF, wrap(async (req, res) => {
   const first = `${month}-01`;
   const last = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
   const cuts = await q(
-    `select id, date, time, client_name, service_name, service_price, extras from appointment_view
+    `select id, date, time, client_name, guest_name, service_name, service_price, extras from appointment_view
       where barber_id = $1 and status = 'done' and date between $2::date and $3::date order by date, time`,
     [barberId, first, last]
   );
   const r2 = (v) => Math.round(v * 100) / 100;
   const rows = cuts.map((c) => ({
-    id: c.id, date: c.date, time: c.time, clientName: c.clientName, serviceName: c.serviceName || 'Corte',
+    id: c.id, date: c.date, time: c.time, clientName: c.clientName, guestName: c.guestName, serviceName: c.serviceName || 'Corte',
     extras: (c.extras || []).map((x) => x.name),
     // comissão sobre o serviço do corte + os adicionais que ele fez
     commission: cutCommission(c, pct),

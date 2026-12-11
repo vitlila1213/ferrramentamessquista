@@ -55,4 +55,6 @@ export const STATUS = {
   missed: { label: 'Faltou', cls: 'red' },
   late: { label: 'Pendente', cls: 'amber' },
 };
+/** Nome mostrado no corte: o do cliente ou "Fulano (convidado de Cliente)". */
+export const apptWho = (a) => (a.guestName ? `${a.guestName} (convidado de ${(a.clientName || '').trim()})` : a.clientName);
 export const apptStatus = (a) => (a.status === 'scheduled' && a.date < todayISO() ? 'late' : a.status);

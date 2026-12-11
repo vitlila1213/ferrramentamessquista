@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, apptStatus, dm, money, monthLabel, parseISO, STATUS, WEEKDAYS } from '../api.js';
+import { api, apptStatus, apptWho, dm, money, monthLabel, parseISO, STATUS, WEEKDAYS } from '../api.js';
 import { ErrorBox, Icon, Loading, MonthPicker, useLoad } from '../ui.jsx';
 import { matches } from '../components/Search.jsx';
 import { csvNumber, downloadCSV, makeCSV } from '../csv.js';
@@ -21,13 +21,13 @@ export default function TeamReport({ barber, setBarber, query, month, setMonth }
   const cuts = (data?.cuts || []).filter((c) => {
     const st = apptStatus(c);
     if (situation !== 'all' && st !== situation) return false;
-    return matches(query, c.clientName, c.serviceName, ...c.extras, dm(c.date));
+    return matches(query, c.clientName, c.guestName, c.serviceName, ...c.extras, dm(c.date));
   });
 
   const exportCSV = () => {
     if (barber) {
       const rows = cuts.map((c) => [
-        dm(c.date), WEEKDAYS[parseISO(c.date).getDay()], c.time, c.clientName, STATUS[apptStatus(c)].label, c.serviceName, c.extras.join(', '),
+        dm(c.date), WEEKDAYS[parseISO(c.date).getDay()], c.time, apptWho(c), STATUS[apptStatus(c)].label, c.serviceName, c.extras.join(', '),
         csvNumber(c.servicePrice), csvNumber(c.extrasTotal), csvNumber(c.commission),
       ]);
       const done = cuts.filter((c) => c.status === 'done');
@@ -120,7 +120,7 @@ export default function TeamReport({ barber, setBarber, query, month, setMonth }
                   <div key={c.id} className="list-item">
                     <div className="timebox">{dm(c.date)}<small>{c.time}</small></div>
                     <div className="grow">
-                      <Link to={`/clientes/${c.clientId}`} style={{ fontWeight: 600 }}>{c.clientName}</Link>
+                      <Link to={`/clientes/${c.clientId}`} style={{ fontWeight: 600 }}>{apptWho(c)}</Link>
                       <div className="tiny muted">
                         {c.serviceName || 'Serviço não informado'}{c.extras.length ? ` + ${c.extras.join(', ')}` : ''}
                         {c.status === 'done' && (c.serviceName || c.extras.length) ? ` · ${money(Number(c.servicePrice || 0) + Number(c.extrasTotal || 0))}` : ''}

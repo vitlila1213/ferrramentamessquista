@@ -231,7 +231,8 @@ export default function Dashboard() {
                   <button key={a.id} className="list-item" onClick={() => setOpen(a)}>
                     <div className="timebox">{a.time}</div>
                     <div className="grow">
-                      <div className="ellipsis" style={{ fontWeight: 600 }}>{a.clientName}</div>
+                      <div className="ellipsis" style={{ fontWeight: 600 }}>{a.guestName || a.clientName}</div>
+                      {a.guestName && <div className="tiny gold ellipsis">Convidado de {a.clientName.trim()}</div>}
                       <div className="tiny muted ellipsis">{a.serviceName || 'Serviço a definir'} · {a.barberName || 'Sem barbeiro'}</div>
                     </div>
                     <StatusBadge appt={a} />
@@ -250,7 +251,8 @@ export default function Dashboard() {
                   <button key={a.id} className="list-item" onClick={() => setOpen(a)}>
                     <Icon name="clock" />
                     <div className="grow">
-                      <div className="ellipsis" style={{ fontWeight: 600 }}>{a.clientName}</div>
+                      <div className="ellipsis" style={{ fontWeight: 600 }}>{a.guestName || a.clientName}</div>
+                      {a.guestName && <div className="tiny gold ellipsis">Convidado de {a.clientName.trim()}</div>}
                       <div className="tiny muted">{dateLong(a.date)} · {a.time} — marque como realizado ou falta</div>
                     </div>
                   </button>

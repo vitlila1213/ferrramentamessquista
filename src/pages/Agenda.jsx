@@ -41,7 +41,7 @@ export default function Agenda() {
   const searching = query.trim() !== '';
   const grouped = searching || view === 'week';
   const list = searching
-    ? (data || []).filter((a) => matches(query, a.clientName, a.clientPhone, a.serviceName, a.barberName, a.time))
+    ? (data || []).filter((a) => matches(query, a.clientName, a.guestName, a.clientPhone, a.serviceName, a.barberName, a.time))
     : view === 'day' ? byDay[day] || [] : data || [];
   const stats = (data || []).reduce((s, a) => ({ ...s, [a.status]: (s[a.status] || 0) + 1 }), {});
 
@@ -119,7 +119,8 @@ export default function Agenda() {
                 <button className="list-item" onClick={() => setOpen(a)}>
                   <div className="timebox">{a.time}</div>
                   <div className="grow">
-                    <div className="ellipsis" style={{ fontWeight: 600 }}>{a.clientName}</div>
+                    <div className="ellipsis" style={{ fontWeight: 600 }}>{a.guestName || a.clientName}</div>
+                    {a.guestName && <div className="tiny gold ellipsis">Convidado de {a.clientName.trim()}</div>}
                     <div className="tiny muted ellipsis">{a.serviceName || 'Serviço a definir'} · {a.barberName || 'Sem barbeiro'}</div>
                   </div>
                   <StatusBadge appt={a} />
