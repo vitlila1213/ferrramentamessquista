@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, addDays, apptWho, currentMonth, dm, money, monthLabel, parseISO, todayISO, weekStart, WEEKDAYS } from '../api.js';
-import { ErrorBox, Icon, Loading, MonthPicker, PayBadge, useLoad, useToast } from '../ui.jsx';
+import { ErrorBox, Field, Icon, Loading, MonthPicker, PayBadge, useLoad, useToast } from '../ui.jsx';
 import { BarberSelect, matches, SearchInput } from '../components/Search.jsx';
 import { csvNumber, downloadCSV, makeCSV } from '../csv.js';
 import TeamReport from './TeamReport.jsx';
+import { painelCSV, painelFilename } from '../painel.js';
 
 const sum = (rows, key) => Math.round(rows.reduce((s, r) => s + Number(r[key] || 0), 0) * 100) / 100;
 const rate = (done, missed) => (done + missed ? Math.round((done / (done + missed)) * 100) : null);
@@ -206,6 +207,33 @@ function WeekReport({ barber, query }) {
   );
 }
 
+// ---------------- Painel Mesquita (período livre) ----------------
+function PainelExport() {
+  const toast = useToast();
+  const [from, setFrom] = useState(() => `${todayISO().slice(0, 7)}-01`);
+  const [to, setTo] = useState(todayISO);
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      const data = await api(`/reports/painel?from=${from}&to=${to}`);
+      downloadCSV(painelCSV(data), painelFilename(from, to));
+      toast(`Arquivo gerado: ${data.cuts.length} atendimentos, ${data.payments.length} pagamentos, ${data.subscriptions.length} assinaturas`);
+    } catch (e) { toast(e.message, 'error'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card no-print">
+      <h3 style={{ marginBottom: 4 }}>Relatório completo por período (Painel Mesquita)</h3>
+      <p className="tiny muted" style={{ marginBottom: 12 }}>Cortes, pagamentos e assinaturas do período num arquivo só, para subir no painel de métricas.</p>
+      <div className="row wrap" style={{ alignItems: 'flex-end' }}>
+        <Field label="Data inicial"><input className="input" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="Data final"><input className="input" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+        <button className="btn primary" onClick={download} disabled={busy || !from || !to}><Icon name="download" />{busy ? 'Gerando…' : 'Baixar CSV'}</button>
+      </div>
+    </div>
+  );
+}
+
 // ---------------- mensal ----------------
 function MonthReport({ barber, query, month, setMonth }) {
   const toast = useToast();
@@ -240,6 +268,7 @@ function MonthReport({ barber, query, month, setMonth }) {
         </div>
       </div>
       <h2 className="print-only">{monthLabel(month)}</h2>
+      <PainelExport />
 
       {error && <ErrorBox error={error} />}
       {loading && !data && <Loading />}

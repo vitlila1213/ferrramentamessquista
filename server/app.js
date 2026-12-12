@@ -6,7 +6,7 @@ import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
-  guestBalance, useGuestCut, undoGuestCut, payPackagesAhead,
+  guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -632,6 +632,17 @@ app.get('/api/dashboard', ADMIN, wrap(async (req, res) => res.json(await dashboa
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const barberQ = (req) => (UUID.test(req.query.barberId || '') ? req.query.barberId : null);
 app.get('/api/reports', ADMIN, wrap(async (req, res) => res.json(await monthReport(monthQ(req), barberQ(req)))));
+
+// Exportação completa por período para o Painel Mesquita (v1).
+const realDate = (d) => isDate(d) && parseISO(d).getMonth() + 1 === Number(d.slice(5, 7)) && parseISO(d).getDate() === Number(d.slice(8, 10));
+app.get('/api/reports/painel', ADMIN, wrap(async (req, res) => {
+  const { from, to } = req.query;
+  if (!realDate(from) || !realDate(to)) throw fail(400, 'Informe a data inicial e a final no formato AAAA-MM-DD.');
+  if (from > to) throw fail(400, 'A data inicial precisa ser antes (ou igual) à data final.');
+  const days = Math.round((parseISO(to) - parseISO(from)) / 86400000) + 1;
+  if (days > 400) throw fail(400, `O período pode ter no máximo 400 dias (este tem ${days}).`);
+  res.json(await painelExport(from, to));
+}));
 
 // O que cada colaborador fez no mês (cortes, serviços, adicionais e comissão).
 app.get('/api/reports/team', ADMIN, wrap(async (req, res) => res.json(await teamReport(monthQ(req), barberQ(req)))));

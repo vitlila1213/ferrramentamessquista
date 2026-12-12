@@ -9,7 +9,8 @@
     "dev:web": "vite --host",
     "build": "vite build",
     "start": "node --env-file-if-exists=.env server/index.js",
-    "db:setup": "node --env-file-if-exists=.env server/setup.js"
+    "db:setup": "node --env-file-if-exists=.env server/setup.js",
+    "test": "node --env-file-if-exists=.env --test server/*.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

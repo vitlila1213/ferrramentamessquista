@@ -782,6 +782,57 @@ export async function teamReport(month, barberId = null) {
   };
 }
 
+// ---------- exportação "Painel Mesquita" por período ----------
+/**
+ * Dados brutos para o arquivo do Painel Mesquita (v1) de `from` a `to` (AAAA-MM-DD):
+ * cortes do período (todos os status), cobranças cuja data de referência cai no período
+ * (pagamento se pago, senão vencimento, senão dia 1 do mês) e todas as assinaturas.
+ * Uma consulta por tipo. As linhas do CSV são montadas em src/painel.js.
+ */
+export async function painelExport(from, to) {
+  await ensureRange(from, to);
+  const tz = process.env.TZ || 'America/Sao_Paulo'; // data do pagamento no horário de Brasília
+  const [cuts, payments, subscriptions] = await Promise.all([
+    q(
+      `select v.*, coalesce(pl.name, '') as plan_name, b.commission_percent
+         from appointment_view v
+         join subscriptions s on s.id = v.subscription_id
+         left join plans pl on pl.id = s.plan_id
+         left join users b on b.id = v.barber_id
+        where v.date between $1::date and $2::date
+        order by v.date, v.time, v.client_name`,
+      [from, to]
+    ),
+    q(
+      `select * from (
+         select p.*, u.name as client_name, u.phone as client_phone, coalesce(pl.name, '') as plan_name,
+                b.name as barber_name, s.due_day,
+                coalesce(case when p.status = 'paid' then (p.paid_at at time zone $3)::date end,
+                         p.due_date, (p.month || '-01')::date) as ref_date
+           from payments p
+           join subscriptions s on s.id = p.subscription_id
+           join users u on u.id = p.client_id
+           left join plans pl on pl.id = s.plan_id
+           left join users b on b.id = s.barber_id
+       ) x
+        where x.ref_date between $1::date and $2::date
+        order by x.ref_date, x.client_name, x.package_no`,
+      [from, to, tz]
+    ),
+    q(
+      `select s.*, u.name as client_name, u.phone as client_phone, coalesce(pl.name, '') as plan_name, b.name as barber_name
+         from subscriptions s
+         join users u on u.id = s.client_id
+         left join plans pl on pl.id = s.plan_id
+         left join users b on b.id = s.barber_id
+        order by s.start_date, u.name`
+    ),
+  ]);
+  for (const c of cuts) c.commission = c.status === 'done' ? cutCommission(c, c.commissionPercent) ?? 0 : 0;
+  for (const p of payments) p.dueDate = p.dueDate || dueDate(p.month, p.dueDay);
+  return { from, to, cuts, payments, subscriptions };
+}
+
 export async function dashboard(month) {
   const t = today();
   const months = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
