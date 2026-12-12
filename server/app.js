@@ -6,7 +6,7 @@ import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
-  guestBalance, useGuestCut, undoGuestCut,
+  guestBalance, useGuestCut, undoGuestCut, payPackagesAhead,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -600,6 +600,14 @@ app.post('/api/payments/renew', ADMIN, wrap(async (req, res) => {
   // pacote renovado: libera os cortes do novo pacote na agenda
   await ensureAppointments(today(), today(), null, sub.id);
   res.json(p);
+}));
+
+// Pagamento adiantado: paga de uma vez vários pacotes (ou semanas, no pacote de 1 corte).
+app.post('/api/payments/advance', ADMIN, wrap(async (req, res) => {
+  const { clientId, count, method } = req.body;
+  const sub = await one(`select * from subscriptions where client_id = $1 and status = 'active' order by start_date desc limit 1`, [clientId]);
+  if (!sub) throw fail(404, 'Assinatura ativa não encontrada.');
+  res.json(await payPackagesAhead(sub, count, method || 'pix'));
 }));
 
 app.post('/api/payments/:id', ADMIN, wrap(async (req, res) => {

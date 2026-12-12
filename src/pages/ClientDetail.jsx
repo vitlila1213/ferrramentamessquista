@@ -7,6 +7,7 @@ import ClientForm from '../components/ClientForm.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
 import GuestCutModal from '../components/GuestCutModal.jsx';
+import PayAheadModal from '../components/PayAheadModal.jsx';
 import { matches, SearchInput } from '../components/Search.jsx';
 
 export default function ClientDetail() {
@@ -43,15 +44,8 @@ export default function ClientDetail() {
   const appts = (md.data?.weeks || []).map((w) => w.appointment).filter((a) => a && a.date.startsWith(month));
   const count = (s) => appts.filter((a) => apptStatus(a) === s).length;
 
-  // pacote: registra o pagamento do pacote em aberto ou a renovação (libera os próximos cortes)
-  const payPackage = async (d) => {
-    try {
-      if (d.paymentId) await api(`/payments/${d.paymentId}`, { method: 'POST', body: { status: 'paid', method: 'pix' } });
-      else await api('/payments/renew', { method: 'POST', body: { clientId: id, month: d.month, packageNo: d.packageNo, dueDate: d.dueDate, method: 'pix' } });
-      toast(`Pacote ${d.packageNo} pago ✔`);
-      reloadAll();
-    } catch (e) { toast(e.message, 'error'); }
-  };
+  // pacote/semana: registra o pagamento (1 ou vários de uma vez) e libera os próximos cortes
+  const [paying, setPaying] = useState(false);
 
   const togglePay = async () => {
     const p = md.data.payment;
@@ -119,8 +113,8 @@ export default function ClientDetail() {
             <div className="row between wrap" style={{ marginBottom: 10 }}>
               <h3>Pacote {c.cycle.no} · {c.cycle.used} de {c.cycle.size} cortes usados</h3>
               {isAdmin && c.nextDue?.package && (
-                <button className="btn sm success" onClick={() => payPackage(c.nextDue)}>
-                  {c.nextDue.packageNo > c.cycle.no ? `Renovar: marcar pacote ${c.nextDue.packageNo} como pago` : `Marcar pacote ${c.nextDue.packageNo} como pago`}
+                <button className="btn sm success" onClick={() => setPaying(true)}>
+                  {Number(sub.cutsPerCycle) === 1 ? 'Registrar pagamento (1 ou mais semanas)' : c.nextDue.packageNo > c.cycle.no ? 'Renovar: registrar pagamento' : `Registrar pagamento do pacote ${c.nextDue.packageNo}`}
                 </button>
               )}
             </div>
@@ -228,7 +222,7 @@ export default function ClientDetail() {
                 <div className="grow">
                   <div style={{ fontWeight: 600 }}>{monthLabel(p.month)}</div>
                   <div className="tiny muted">
-                    Vencimento {dm(p.dueDate)}{p.paidAt ? ` · pago em ${new Date(p.paidAt).toLocaleDateString('pt-BR')}` : ''}{p.method ? ` · ${p.method}` : ''}
+                    Vencimento {dm(p.dueDate)}{p.paidAt ? ` · pago em ${new Date(p.paidAt).toLocaleDateString('pt-BR')}` : ''}{Number(p.packageNo) > 0 ? ` · ${Number(sub?.cutsPerCycle) === 1 ? 'semana' : 'pacote'} ${p.packageNo}` : ''}{p.method ? ` · ${p.method}` : ''}
                   </div>
                 </div>
                 <span className="num small">{money(p.amount)}</span>
@@ -260,6 +254,7 @@ export default function ClientDetail() {
         </Modal>
       )}
 
+      {paying && c.nextDue && <PayAheadModal due={{ ...c.nextDue, clientId: c.id, name: c.name, size: c.nextDue.size || sub.cutsPerCycle }} onClose={() => setPaying(false)} onSaved={reloadAll} />}
       {addingGuest && <GuestCutModal client={{ id: c.id, name: c.name }} onClose={() => setAddingGuest(false)} onSaved={() => { setAddingGuest(false); reloadAll(); }} />}
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}
       {open && <AppointmentModal appt={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); reloadAll(); }} />}

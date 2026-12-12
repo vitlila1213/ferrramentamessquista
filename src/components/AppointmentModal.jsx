@@ -60,6 +60,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
     }, status === 'done' ? 'Corte registrado ✔' : status === 'missed' ? 'Falta registrada' : 'Corte reaberto');
 
   const addItem = () => activeProducts[0] && setItems([...items, { productId: activeProducts[0].id, qty: 1 }]);
+  const setQty = (i, v) => setItems(items.map((x, j) => (j === i ? { ...x, qty: Math.min(99, Math.max(1, Math.floor(Number(v)) || 1)) } : x)));
 
   const isDone = appt.status === 'done' || appt.status === 'missed';
 
@@ -176,7 +177,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
       <div className="col">
         <div className="row between">
-          <label className="small muted">Produtos vendidos (opcional)</label>
+          <label className="small muted">Produtos vendidos (opcional) · use − e + para a quantidade</label>
           <button className="btn sm" onClick={addItem} disabled={!activeProducts.length}><Icon name="plus" />Produto</button>
         </div>
         {items.map((it, i) => (
@@ -184,11 +185,20 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
             <select className="input grow" value={it.productId} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, productId: e.target.value } : x)))}>
               {products.filter((p) => p.active || p.id === it.productId).map((p) => <option key={p.id} value={p.id}>{p.name}{isAdmin ? ` · ${money(p.price)}` : ''}</option>)}
             </select>
-            <input className="input" style={{ width: 72 }} type="number" min="1" value={it.qty} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, qty: Math.max(1, Number(e.target.value)) } : x)))} />
+            <div className="qty" title="Quantidade">
+              <button type="button" className="btn icon" onClick={() => setQty(i, it.qty - 1)} disabled={it.qty <= 1} aria-label="Diminuir quantidade">−</button>
+              <input className="qty-value" type="number" inputMode="numeric" min="1" value={it.qty} onChange={(e) => setQty(i, e.target.value)} aria-label="Quantidade" />
+              <button type="button" className="btn icon" onClick={() => setQty(i, it.qty + 1)} aria-label="Aumentar quantidade">+</button>
+            </div>
             <button className="btn ghost icon" onClick={() => setItems(items.filter((_, j) => j !== i))} aria-label="Remover"><Icon name="x" /></button>
           </div>
         ))}
-        {isAdmin && items.length > 0 && <div className="small right">Total produtos: <b>{money(productsTotal)}</b></div>}
+        {items.length > 0 && (
+          <div className="small right">
+            {items.reduce((s, it) => s + it.qty, 0)} ite{items.reduce((s, it) => s + it.qty, 0) === 1 ? 'm' : 'ns'}
+            {isAdmin && <> · Total produtos: <b>{money(productsTotal)}</b></>}
+          </div>
+        )}}
       </div>
 
       <Field label="Observações">

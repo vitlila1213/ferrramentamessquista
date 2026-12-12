@@ -184,6 +184,55 @@ async function cutsOf(subs, client) {
   return map;
 }
 
+/**
+ * Pagamento adiantado de pacotes (ex.: quem paga por semana e paga 2 semanas de uma vez).
+ * Marca como pagos, em ordem, os `count` próximos pacotes ainda não pagos (o que está em aberto
+ * primeiro) e libera os cortes de cada um na agenda. Devolve os pacotes pagos e até quando o cliente
+ * está coberto.
+ */
+export async function payPackagesAhead(sub, count, method, client) {
+  if (!isPackage(sub)) throw httpError(400, 'Pagamento adiantado é só para quem paga por pacote ou por semana.');
+  const n = Math.floor(Number(count));
+  if (!(n >= 1 && n <= 12)) throw httpError(400, 'Escolha de 1 a 12.');
+  const run = (fn) => (client ? fn(client) : tx(fn)); // client: já dentro de uma transação
+  return run(async (c) => {
+    await q('select id from subscriptions where id = $1 for update', [sub.id], c);
+    const paidNos = [];
+    for (let i = 0; i < n; i++) {
+      await ensureAppointments(today(), today(), c, sub.id); // libera os cortes do que já está pago
+      const packs = await packagesFor(sub, c);
+      const pays = await q('select id, package_no, status from payments where subscription_id = $1 and package_no > 0', [sub.id], c);
+      const payOf = (no) => pays.find((p) => Number(p.packageNo) === no);
+      let target = packs.find((p) => payOf(p.no)?.status !== 'paid');
+      if (!target) {
+        // todos os liberados estão pagos: o próximo pacote começa no dia fixo depois do último corte
+        const last = packs.at(-1);
+        if (last && last.cuts.length < last.size) break; // pacote incompleto (fim da assinatura)
+        const start = last ? nextFixedDate(last.end, sub.weekday) : sub.startDate;
+        if (sub.endDate && start > sub.endDate) break;
+        target = { no: (last?.no || 0) + 1, start, month: start.slice(0, 7) };
+      }
+      const existing = payOf(target.no);
+      if (existing) {
+        await q(`update payments set status = 'paid', paid_at = now(), method = $2 where id = $1`, [existing.id, method], c);
+      } else {
+        await q(
+          `insert into payments (client_id, subscription_id, month, amount, status, paid_at, method, package_no, due_date)
+           values ($1, $2, $3, $4, 'paid', now(), $5, $6, $7)
+           on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = now(), method = excluded.method`,
+          [sub.clientId, sub.id, target.month, sub.price, method, target.no, target.start],
+          c
+        );
+      }
+      paidNos.push(target.no);
+    }
+    await ensureAppointments(today(), today(), c, sub.id);
+    const packs = await packagesFor(sub, c);
+    const lastPaid = packs.filter((p) => paidNos.includes(p.no)).at(-1);
+    return { paid: paidNos.length, packages: paidNos, until: lastPaid?.end || null, total: Math.round(paidNos.length * Number(sub.price) * 100) / 100 };
+  });
+}
+
 /** Lista os pacotes de uma assinatura com os cortes de cada um (`loaded`: cortes já carregados por cutsOf). */
 export async function packagesFor(sub, client, loaded) {
   if (!isPackage(sub)) return [];
@@ -459,22 +508,23 @@ export async function nextDueFor(sub, allPays, packs) {
 /** Pacote: renovação vence no 1º corte de cada pacote (o pacote 1 vence no início). */
 function nextPackageDue(sub, pays, packs) {
   const t = today();
+  const size = Number(sub.cutsPerCycle);
   const payOf = (p) => pays.find((x) => Number(x.packageNo) === p.no);
   for (const p of packs) {
     const pay = payOf(p);
     if (pay?.status === 'paid') continue;
     if (p.start < t && pay) {
-      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay.amount), paymentId: pay.id, overdue: true, package: true };
+      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay.amount), paymentId: pay.id, overdue: true, package: true, size };
     }
     if (p.start >= t) {
-      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay?.amount ?? sub.price), paymentId: pay?.id || null, overdue: false, package: true };
+      return { month: p.month, packageNo: p.no, dueDate: p.start, daysLeft: daysBetween(t, p.start), amount: Number(pay?.amount ?? sub.price), paymentId: pay?.id || null, overdue: false, package: true, size };
     }
   }
   // todos os pacotes liberados estão pagos: a próxima renovação é no dia fixo depois do último corte
   const lastPack = packs.at(-1);
   if (lastPack && lastPack.cuts.length === lastPack.size) {
     const d = nextFixedDate(lastPack.end, sub.weekday);
-    return { month: d.slice(0, 7), packageNo: lastPack.no + 1, dueDate: d, daysLeft: daysBetween(t, d), amount: Number(sub.price), paymentId: null, overdue: false, package: true };
+    return { month: d.slice(0, 7), packageNo: lastPack.no + 1, dueDate: d, daysLeft: daysBetween(t, d), amount: Number(sub.price), paymentId: null, overdue: false, package: true, size };
   }
   return null;
 }

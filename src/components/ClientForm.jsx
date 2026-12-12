@@ -138,7 +138,7 @@ export default function ClientForm({ client, onClose, onSaved }) {
           {f.billingMode === 'package' ? (
             <Field label="Cortes no pacote">
               <select className="input" value={f.cutsPerCycle} onChange={set('cutsPerCycle')}>
-                {[1, 2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>{n} corte{n > 1 ? 's' : ''}</option>)}
+                {[1, 2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>{n === 1 ? '1 corte (paga por semana)' : `${n} cortes`}</option>)}
               </select>
             </Field>
           ) : (

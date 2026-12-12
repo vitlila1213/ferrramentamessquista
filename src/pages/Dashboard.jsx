@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, currentMonth, money, monthShort, monthLabel, dateLong, dm, todayISO } from '../api.js';
 import { ErrorBox, Icon, Loading, MonthPicker, StatusBadge, useLoad, useToast } from '../ui.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
+import PayAheadModal from '../components/PayAheadModal.jsx';
 
 const short = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1).replace('.', ',')}k` : Math.round(v).toString());
 
@@ -66,8 +67,10 @@ const waLink = (d) => {
 function DueCard({ due, onPaid }) {
   const toast = useToast();
   const [busy, setBusy] = useState(null);
+  const [paying, setPaying] = useState(null); // pacote/semana: escolhe quantos pagar
   const list = [...due.overdue, ...due.upcoming];
   const pay = async (d) => {
+    if (d.package) return setPaying(d);
     setBusy(d.clientId + d.month);
     try {
       if (d.paymentId) await api(`/payments/${d.paymentId}`, { method: 'POST', body: { status: 'paid', method: 'pix' } });
@@ -94,7 +97,7 @@ function DueCard({ due, onPaid }) {
               <div className="grow">
                 <Link to={`/clientes/${d.clientId}`} style={{ fontWeight: 600 }}>{d.name}</Link>
                 <div className={`tiny ${d.overdue ? 'red' : d.daysLeft <= 1 ? 'gold' : 'muted'}`}>
-                  {d.planName}{d.package ? ` · pacote ${d.packageNo}` : ''} · {money(d.amount)} · {dueText(d)}
+                  {d.planName}{d.package ? (Number(d.size) === 1 ? ' · semanal' : ` · pacote ${d.packageNo}`) : ''} · {money(d.amount)} · {dueText(d)}
                 </div>
               </div>
               {wa && <a className="btn sm" href={wa} target="_blank" rel="noreferrer" title="Lembrar pelo WhatsApp">WhatsApp</a>}
@@ -103,6 +106,7 @@ function DueCard({ due, onPaid }) {
           );
         })}
       </div>
+      {paying && <PayAheadModal due={paying} onClose={() => setPaying(null)} onSaved={onPaid} />}
     </div>
   );
 }
