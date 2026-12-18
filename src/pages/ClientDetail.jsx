@@ -34,12 +34,13 @@ export default function ClientDetail() {
   const removeClient = async () => {
     try {
       await api(`/clients/${id}`, { method: 'DELETE' });
-      toast(`${client.data.name.trim()} foi apagado`);
+      toast(`Cadastro de ${client.data.name.trim()} apagado. O histórico continua nos relatórios.`);
       navigate('/clientes');
     } catch (e) { toast(e.message, 'error'); }
   };
   const c = client.data;
   const sub = c?.subscription;
+  const gone = !!c?.deletedAt; // cadastro apagado: só o histórico
 
   const appts = (md.data?.weeks || []).map((w) => w.appointment).filter((a) => a && a.date.startsWith(month));
   const count = (s) => appts.filter((a) => apptStatus(a) === s).length;
@@ -80,10 +81,15 @@ export default function ClientDetail() {
           </div>
           <div className="row">
             {wa && <a className="btn" href={`https://wa.me/55${wa}`} target="_blank" rel="noreferrer">WhatsApp</a>}
-            {isAdmin && <button className="btn primary" onClick={() => setEditing(true)}><Icon name="edit" />Editar</button>}
-            {isAdmin && <button className="btn danger" onClick={() => setDeleting(true)}>Apagar</button>}
+            {isAdmin && !gone && <button className="btn primary" onClick={() => setEditing(true)}><Icon name="edit" />Editar</button>}
+            {isAdmin && !gone && <button className="btn danger" onClick={() => setDeleting(true)}>Apagar</button>}
           </div>
         </div>
+        {gone && (
+          <div className="alert red" style={{ marginTop: 14 }}>
+            <b>Cadastro apagado em {dm(c.deletedAt.slice(0, 10))}.</b> Os cortes que ele já fez e os pagamentos recebidos continuam aqui e nos relatórios.
+          </div>
+        )}
         {sub && (
           <div className="grid grid-4" style={{ marginTop: 16 }}>
             <div className="stat"><span className="label">Plano</span><span style={{ fontWeight: 600 }}>{sub.planName}</span></div>
@@ -105,7 +111,7 @@ export default function ClientDetail() {
               </span>
             )}
             <span className="small muted">Início {dm(sub.startDate)}</span>
-            {sub.status === 'active' && <button className="btn sm" onClick={() => setAddingGuest(true)}><Icon name="users" />Corte com parente ou amigo</button>}
+            {sub.status === 'active' && !gone && <button className="btn sm" onClick={() => setAddingGuest(true)}><Icon name="users" />Corte com parente ou amigo</button>}
           </div>
         )}
         {sub?.billingMode === 'package' && c.cycle?.cuts?.length > 0 && (
@@ -165,7 +171,7 @@ export default function ClientDetail() {
               <span className="label">Mensalidade {monthLabel(month).split(' ')[0]}</span>
               <div className="row between wrap" style={{ gap: 8 }}>
                 {md.data.payment ? <PayBadge status={md.data.payment.status} /> : <span className="small faint">Sem cobrança</span>}
-                {isAdmin && md.data.payment && (
+                {isAdmin && !gone && md.data.payment && (
                   <button className={`btn sm ${md.data.payment.status === 'paid' ? '' : 'success'}`} onClick={togglePay}>
                     {md.data.payment.status === 'paid' ? 'Estornar' : 'Marcar pago'}
                   </button>
@@ -174,12 +180,12 @@ export default function ClientDetail() {
             </div>
           </div>
           <div className="card">
-            <div className="alert blue" style={{ marginBottom: 12 }}>
+            {!gone && <div className="alert blue" style={{ marginBottom: 12 }}>
               <b>Remarcar só uma semana:</b> toque na semana e use "Remarcar este corte" (dia e horário dentro da mesma semana).{' '}
               <b>Levou um parente ou amigo:</b> use "Corte com parente ou amigo"; desconta 1 corte do total.{' '}
               <b>Mudar o dia fixo de toda semana:</b>{' '}
               <button className="login-link" onClick={() => setEditing(true)}>editar o cliente</button> e trocar "Dia fixo da semana".
-            </div>
+            </div>}
             <WeekCards weeks={md.data.weeks} onOpen={(a) => setOpen({ ...a, clientName: c.name, clientPhone: c.phone })} />
           </div>
         </>
@@ -245,9 +251,9 @@ export default function ClientDetail() {
           )}
         >
           <div className="alert red">
-            Isto apaga <b>{c.name.trim()}</b> com a assinatura, todos os cortes (agendados e o histórico) e os pagamentos. <b>Não dá para desfazer.</b>
+            Isto apaga o cadastro de <b>{c.name.trim()}</b>: ele sai da lista de clientes, não entra mais no app, os cortes de hoje em diante saem da agenda e as cobranças em aberto são canceladas. <b>Não dá para desfazer.</b>
           </div>
-          <p className="small muted">Se o cliente só parou de vir, prefira <b>Editar › Situação › Cancelada</b>: tira os próximos cortes e mantém o histórico.</p>
+          <p className="small muted">Os cortes que ele já fez e os pagamentos recebidos <b>continuam</b> no histórico, nos relatórios e no faturamento.</p>
           <Field label={`Para confirmar, digite o nome: ${c.name.trim()}`}>
             <input className="input" value={confirmName} onChange={(e) => setConfirmName(e.target.value)} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
           </Field>

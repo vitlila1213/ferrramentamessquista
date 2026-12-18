@@ -50,6 +50,7 @@ export async function ensureAppointments(from, to, client, subId = null) {
        cross join generate_series($1::date, $2::date, interval '1 day') d
       where s.status <> 'paused'
         and s.billing_mode <> 'package'
+        and not exists (select 1 from users du where du.id = s.client_id and du.deleted_at is not null) -- cadastro apagado: nada novo
         and (
           d::date = s.start_date
           or (extract(dow from d) = s.weekday and date_trunc('week', d) <> date_trunc('week', s.start_date::timestamp))
@@ -79,7 +80,8 @@ function nextFixedDate(afterDate, weekdayNo) {
  */
 async function ensurePackageCuts(client, subId = null) {
   const subs = await q(
-    `select * from subscriptions where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null
+    `select * from subscriptions s where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null
+        and not exists (select 1 from users du where du.id = s.client_id and du.deleted_at is not null)
         and ($1::uuid is null or id = $1)`,
     [subId],
     client
@@ -284,6 +286,7 @@ export async function ensurePayments(months, client) {
        from subscriptions s
        cross join unnest($1::text[]) m
       where s.status <> 'paused' and s.billing_mode = 'monthly'
+        and not exists (select 1 from users du where du.id = s.client_id and du.deleted_at is not null)
         and s.start_date <= ((m || '-01')::date + interval '1 month' - interval '1 day')::date
         and (s.end_date is null or s.end_date >= (m || '-01')::date)
      on conflict (subscription_id, month, package_no) do nothing`,
@@ -291,7 +294,8 @@ export async function ensurePayments(months, client) {
     client
   );
   const subs = await q(
-    `select * from subscriptions where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null`,
+    `select * from subscriptions s where billing_mode = 'package' and status <> 'paused' and cuts_per_cycle is not null
+        and not exists (select 1 from users du where du.id = s.client_id and du.deleted_at is not null)`,
     [],
     client
   );
@@ -431,6 +435,43 @@ export async function undoGuestCut(appt) {
   await ensureAppointments(today(), today(), null, appt.subscriptionId);
 }
 
+// ---------- apagar cliente ----------
+/**
+ * Apaga o cadastro do cliente, mas mantém o histórico: os cortes já feitos (e os de dias que já passaram)
+ * e os pagamentos recebidos continuam nos relatórios e no faturamento.
+ * Sai: o cliente da lista, o login dele, os cortes de hoje em diante e as cobranças em aberto.
+ * `client`: conexão já dentro de uma transação (null = a do pool); sem ele, abre uma transação.
+ */
+export async function deleteClient(clientId, client) {
+  const run = (fn) => (client !== undefined ? fn(client) : tx(fn));
+  return run(async (c) => {
+    const u = await one(`select id, name from users where id = $1 and role = 'client' and deleted_at is null for update`, [clientId], c);
+    if (!u) throw httpError(404, 'Cliente não encontrado.');
+    const t = today();
+    // devolve ao estoque os produtos dos cortes que ainda não aconteceram
+    await q(
+      `update products p set stock = p.stock + x.qty from (
+         select ap.product_id, sum(ap.qty)::int as qty from appointment_products ap
+           join appointments a on a.id = ap.appointment_id
+          where a.client_id = $1 and a.status = 'scheduled' and a.date >= $2::date group by ap.product_id) x
+        where p.id = x.product_id`,
+      [u.id, t], c
+    );
+    const cuts = await q(`delete from appointments where client_id = $1 and status = 'scheduled' and date >= $2::date returning id`, [u.id, t], c);
+    const pays = await q(`delete from payments where client_id = $1 and status = 'pending' returning id`, [u.id], c);
+    await q(
+      `update subscriptions set status = 'canceled', end_date = case when end_date is null or end_date > $2::date then $2::date else end_date end
+        where client_id = $1`,
+      [u.id, t], c
+    );
+    // e-mail liberado para outro cadastro; telefone fica para o histórico (e também fica livre, ver assertPhoneFree)
+    await q(`update users set deleted_at = now(), active = false, email = '' where id = $1`, [u.id], c);
+    await q('delete from sessions where user_id = $1', [u.id], c);
+    await q('delete from push_subscriptions where user_id = $1', [u.id], c);
+    return { name: u.name, futureCutsRemoved: cuts.length, pendingRemoved: pays.length };
+  });
+}
+
 // ---------- visões ----------
 export function publicUser(u) {
   if (!u) return null;
@@ -439,7 +480,7 @@ export function publicUser(u) {
 }
 
 const CLIENT_SQL = `
-  select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at,
+  select u.id, u.name, u.email, u.phone, u.role, u.active, u.created_at, u.deleted_at,
          exists (select 1 from push_subscriptions ps where ps.user_id = u.id) as push_enabled,
          (select row_to_json(x) from (
             select s.id, s.plan_id as "planId", s.price, s.weekday, s.time, s.barber_id as "barberId", s.due_day as "dueDay", s.cuts_per_cycle as "cutsPerCycle", s.billing_mode as "billingMode",
@@ -461,7 +502,7 @@ const CLIENT_SQL = `
    where u.role = 'client'`;
 
 export async function listClients() {
-  return q(`${CLIENT_SQL} order by u.name`, [today(), currentMonth()]);
+  return q(`${CLIENT_SQL} and u.deleted_at is null order by u.name`, [today(), currentMonth()]);
 }
 export async function getClient(id) {
   const c = await one(`${CLIENT_SQL} and u.id = $3`, [today(), currentMonth(), id]);

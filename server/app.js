@@ -6,7 +6,7 @@ import {
   today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
-  guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport,
+  guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport, deleteClient,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -198,7 +198,7 @@ async function assertPhoneFree(phone, exceptId = null) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 8) return;
   const other = await one(
-    `select name from users where regexp_replace(phone, '\\D', '', 'g') = $1 and ($2::uuid is null or id <> $2) limit 1`,
+    `select name from users where regexp_replace(phone, '\\D', '', 'g') = $1 and ($2::uuid is null or id <> $2) and deleted_at is null limit 1`,
     [digits, exceptId]
   );
   if (other) throw fail(400, `Este telefone já é de ${other.name.trim()}. Use outro telefone.`);
@@ -301,6 +301,7 @@ app.post('/api/clients', STAFF, wrap(async (req, res) => {
 app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
   const c = await one(`select * from users where id = $1 and role = 'client'`, [req.params.id]);
   if (!c) throw fail(404, 'Cliente não encontrado.');
+  if (c.deletedAt) throw fail(400, 'Este cadastro foi apagado. Só o histórico continua disponível.');
   const { name, email, phone, password, active } = req.body;
   if (email && email.toLowerCase() !== c.email && (await one('select 1 from users where lower(email) = lower($1) and id <> $2', [email, c.id]))) {
     throw fail(400, 'E-mail já cadastrado.');
@@ -391,23 +392,10 @@ app.put('/api/clients/:id', ADMIN, wrap(async (req, res) => {
   res.json(await getClient(c.id));
 }));
 
-// Apagar cliente: remove o cliente com assinatura, cortes e pagamentos (não dá para desfazer).
+// Apagar cliente: tira o cadastro (lista, login, próximos cortes, cobranças em aberto)
+// e mantém o histórico dos cortes feitos e dos pagamentos recebidos.
 app.delete('/api/clients/:id', ADMIN, wrap(async (req, res) => {
-  const c = await one(`select id, name from users where id = $1 and role = 'client'`, [req.params.id]);
-  if (!c) throw fail(404, 'Cliente não encontrado.');
-  await tx(async (cl) => {
-    // devolve ao estoque os produtos dos cortes que ainda não aconteceram
-    await q(
-      `update products p set stock = p.stock + x.qty from (
-         select ap.product_id, sum(ap.qty)::int as qty from appointment_products ap
-           join appointments a on a.id = ap.appointment_id
-          where a.client_id = $1 and a.status = 'scheduled' group by ap.product_id) x
-        where p.id = x.product_id`,
-      [c.id], cl
-    );
-    await q('delete from users where id = $1', [c.id], cl);
-  });
-  res.json({ ok: true, name: c.name });
+  res.json({ ok: true, ...(await deleteClient(req.params.id)) });
 }));
 
 app.get('/api/clients/:id/month', ADMIN, wrap(async (req, res) => {

@@ -181,6 +181,11 @@ alter table appointments add constraint appointments_status_check check (status 
 create unique index if not exists one_own_cut_per_week on appointments (subscription_id, week_key) where guest_name is null;
 alter table appointments drop constraint if exists one_per_week; -- substituída pelo índice acima
 
+-- ---------- v8: apagar cliente mantendo o histórico ----------
+-- deleted_at preenchido = cadastro apagado: some da lista e não entra mais no app,
+-- mas os cortes feitos e os pagamentos recebidos continuam nos relatórios e no faturamento.
+alter table users add column if not exists deleted_at timestamptz;
+
 drop view if exists appointment_view;
 create view appointment_view with (security_invoker = true) as
 select a.*,
