@@ -93,7 +93,7 @@ export default function ClientHome() {
         </div>
         <div className="progress"><div style={{ width: `${inMonth.length ? (done / inMonth.length) * 100 : 0}%` }} /></div>
         <WeekCards weeks={weeks} />
-        <p className="tiny faint">Seu corte é 1 vez por semana. Precisa mudar o dia? Fale com a barbearia — dá para trocar dentro da mesma semana. Quer levar um parente ou amigo? Dá para usar um dos seus cortes com ele, e sai do seu total.</p>
+        <p className="tiny faint">Seu corte é 1 vez por semana. Precisa mudar o dia ou não vai poder vir? Avise a barbearia com antecedência para remarcar. Quer levar um parente ou amigo? Dá para usar um dos seus cortes com ele, e sai do seu total.</p>
       </div>
 
       {history.length > 0 && (

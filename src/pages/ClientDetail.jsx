@@ -181,7 +181,7 @@ export default function ClientDetail() {
           </div>
           <div className="card">
             {!gone && <div className="alert blue" style={{ marginBottom: 12 }}>
-              <b>Remarcar só uma semana:</b> toque na semana e use "Remarcar este corte" (dia e horário dentro da mesma semana).{' '}
+              <b>Remarcar ou avisou que não vem:</b> toque na semana e use "Editar dia e horário" (outro dia da mesma semana ou outra semana, sem contar falta).{' '}
               <b>Levou um parente ou amigo:</b> use "Corte com parente ou amigo"; desconta 1 corte do total.{' '}
               <b>Mudar o dia fixo de toda semana:</b>{' '}
               <button className="login-link" onClick={() => setEditing(true)}>editar o cliente</button> e trocar "Dia fixo da semana".

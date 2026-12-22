@@ -332,10 +332,96 @@ export async function ensureRange(from, to) {
 }
 
 // ---------- realocação ----------
-export function checkRelocation(appt, newDate) {
-  if (weekKey(newDate) !== appt.weekKey) {
-    throw httpError(400, 'A nova data precisa estar na mesma semana (segunda a domingo). O cliente deve cortar 1 vez em cada semana.');
+export const MAX_WEEKS_AHEAD = 8;
+
+/**
+ * Cliente avisou que não vem na semana: passa o corte para outra semana, sem contar falta.
+ * - Pacote: o corte muda de semana e os seguintes andam para a frente só o necessário
+ *   (continua 1 por semana e ele não perde nenhum). O vencimento das cobranças em aberto acompanha.
+ * - Mensal: as semanas até a volta ficam sem corte ('transferred', não é falta) e o corte da semana
+ *   escolhida passa para o dia e horário combinados. Escolher uma semana pulada traz o corte dela de volta.
+ * Devolve o id do corte que ficou na nova data.
+ * `client`: conexão já dentro de uma transação (null = a do pool); sem ele, abre uma transação.
+ */
+export async function moveCutToWeek(appt, date, time, client) {
+  const t = today();
+  const from = appt.weekKey;
+  const to = weekKey(date);
+  if (appt.guestName) throw httpError(400, 'O corte de convidado só pode mudar de dia dentro da mesma semana.');
+  if (date < t) throw httpError(400, 'Escolha uma data de hoje em diante.');
+  if (to > addDays(weekKey(appt.date > t ? appt.date : t), MAX_WEEKS_AHEAD * 7)) {
+    throw httpError(400, `Dá para passar o corte para até ${MAX_WEEKS_AHEAD} semanas à frente.`);
   }
+  const taken = () => httpError(400, 'O cliente já tem corte nessa semana. Escolha outra semana.');
+  const run = (fn) => (client !== undefined ? fn(client) : tx(fn));
+  return run(async (c) => {
+    const sub = await one('select * from subscriptions where id = $1 for update', [appt.subscriptionId], c);
+    if (sub?.status !== 'active') throw httpError(400, 'A assinatura deste cliente não está ativa.');
+    if (sub.endDate && date > sub.endDate) throw httpError(400, 'A assinatura termina antes dessa data.');
+    // mensal: garante que o corte da semana escolhida já existe na agenda
+    if (!isPackage(sub)) await ensureAppointments(to, addDays(to, 6), c, sub.id);
+    const rows = await q(
+      `select a.id, a.date, a.week_key, a.status,
+              exists (select 1 from appointments g where g.replaces_id = a.id) as traded
+         from appointments a
+        where a.subscription_id = $1 and a.guest_name is null and a.week_key >= $2::date
+        order by a.week_key`,
+      [sub.id, from < to ? from : to],
+      c
+    );
+    if (rows.find((r) => r.id === appt.id)?.status !== 'scheduled') {
+      throw httpError(400, 'Só dá para passar para outra semana um corte que ainda não foi realizado. Reabra o corte primeiro.');
+    }
+    const target = rows.find((r) => r.weekKey === to);
+    const place = (id, d, h) => q(
+      `update appointments set date = $2::date, week_key = $3::date, time = coalesce($4, time), status = 'scheduled', notified_eve = null, notified_day = null where id = $1`,
+      [id, d, weekKey(d), h],
+      c
+    );
+    const isNext = (r) => r.status === 'scheduled' && r.date >= t; // corte que ainda vai acontecer
+
+    if (!isPackage(sub)) {
+      const skipped = target?.status === 'transferred' && !target.traded;
+      if (!target || !(skipped || (to > from && isNext(target)))) throw taken();
+      if (to > from) {
+        const away = rows.filter((r) => r.id === appt.id || (r.weekKey > from && r.weekKey < to && isNext(r))).map((r) => r.id);
+        await q(`update appointments set status = 'transferred' where id = any($1::uuid[])`, [away], c);
+        // produtos e adicionais já anotados vão junto
+        await q('update appointment_products set appointment_id = $2 where appointment_id = $1', [appt.id, target.id], c);
+        await q('update appointment_extras set appointment_id = $2 where appointment_id = $1', [appt.id, target.id], c);
+      }
+      await place(target.id, date, time);
+      return target.id;
+    }
+
+    const moves = [[appt.id, date, time]];
+    if (to < from) {
+      if (target) throw taken();
+    } else {
+      const next = rows.filter((r) => r.weekKey > from && isNext(r));
+      const fixed = new Set(rows.filter((r) => r.id !== appt.id && !next.includes(r)).map((r) => r.weekKey));
+      if (fixed.has(to)) throw taken();
+      let prev = to;
+      for (const r of next) {
+        let wk = r.weekKey > prev ? r.weekKey : addDays(prev, 7);
+        while (fixed.has(wk)) wk = addDays(wk, 7);
+        if (wk !== r.weekKey) moves.push([r.id, addDays(r.date, daysBetween(r.weekKey, wk)), null]);
+        prev = wk;
+      }
+    }
+    // do último para o primeiro: nunca há dois cortes na mesma semana
+    for (const m of moves.reverse()) await place(...m);
+    // a renovação vence no 1º corte do pacote: as cobranças em aberto acompanham
+    for (const p of await packagesFor(sub, c)) {
+      await q(
+        `update payments set due_date = $3::date, month = $4
+          where subscription_id = $1 and package_no = $2 and status = 'pending' and due_date is distinct from $3::date`,
+        [sub.id, p.no, p.start, p.month],
+        c
+      );
+    }
+    return appt.id;
+  });
 }
 
 /** Ao trocar o dia fixo / horário, move os cortes futuros ainda não realizados (na mesma semana). */
@@ -632,8 +718,10 @@ export async function clientMonth(clientId, month) {
   const t = today();
   const weeks = [];
   // plano mensal: semanas em que o corte do cliente foi trocado por um de convidado
-  const traded = await q(
-    `select week_key from appointments where client_id = $1 and status = 'transferred' and week_key between $2::date and $3::date`,
+  // ou em que ele avisou que não vinha (o corte passou para outra semana)
+  const away = await q(
+    `select a.week_key, exists (select 1 from appointments g where g.replaces_id = a.id) as traded
+       from appointments a where a.client_id = $1 and a.status = 'transferred' and a.week_key between $2::date and $3::date`,
     [clientId, startWk, last]
   );
   let n = 0;
@@ -645,7 +733,8 @@ export async function clientMonth(clientId, month) {
     if (!showOwn && !guests.length) continue;
     n++;
     const week = { n, weekKey: wk, weekEnd: addDays(wk, 6), isCurrent: weekKey(t) === wk };
-    if (showOwn) weeks.push({ ...week, appointment: own, traded: !own && traded.some((x) => x.weekKey === wk) });
+    const off = own ? null : away.find((x) => x.weekKey === wk);
+    if (showOwn) weeks.push({ ...week, appointment: own, traded: !!off?.traded, skipped: !!off && !off.traded });
     for (const g of guests) weeks.push({ ...week, appointment: g, guest: true });
   }
   // pacote: marca cada corte com "pacote N · corte X/Y"

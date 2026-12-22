@@ -47,7 +47,7 @@ Lembretes: o `vercel.json` agenda `/api/cron/reminders` às 8h e 19h (horário d
 
 ## O que cada perfil faz
 
-**Administrador** — painel de faturamento, clientes e assinaturas, mês completo de cada cliente, agenda com realocação (só dentro da mesma semana), catálogo (serviços, produtos, planos), relatório completo com CSV/impressão, equipe e configurações.
+**Administrador** — painel de faturamento, clientes e assinaturas, mês completo de cada cliente, agenda com realocação (na mesma semana ou, se o cliente avisou que não vem, para outra semana sem contar falta), catálogo (serviços, produtos, planos), relatório completo com CSV/impressão, equipe e configurações.
 
 **Barbeiro (colaborador)** — login próprio (criado em Equipe); vê só a própria agenda, sem nenhum valor; registra corte (serviço + produtos) e faltas.
 
@@ -58,7 +58,7 @@ Também no admin: vencimento da mensalidade por cliente (dia 1–28), card de ve
 ## Regras garantidas pelo banco
 
 - `unique (subscription_id, week_key)` — no máximo 1 corte por semana por assinatura.
-- `check (date between week_key and week_key + 6)` — realocar só dentro da mesma semana.
+- `check (date between week_key and week_key + 6)` — a data sempre pertence à semana do corte. Passar para outra semana é feito por `moveCutToWeek`, que mantém 1 corte por semana.
 - RLS ligado sem políticas — a API pública do Supabase (anon key) não acessa os dados; tudo passa pela API do app.
 
 ## Notificações (Web Push)

@@ -30,7 +30,7 @@ export default function WeekCards({ weeks, onOpen }) {
                 </span>
               </>
             ) : (
-              <span className="small faint">{w.traded ? 'Corte usado com um convidado' : 'Sem corte nesta semana'}</span>
+              <span className="small faint">{w.traded ? 'Corte usado com um convidado' : w.skipped ? 'Avisou que não vinha · não conta falta' : 'Sem corte nesta semana'}</span>
             )}
           </Tag>
         );

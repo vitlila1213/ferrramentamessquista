@@ -14,6 +14,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
   const [date, setDate] = useState(appt.date);
   const [time, setTime] = useState(appt.time);
+  const [week, setWeek] = useState(wk); // semana escolhida em "Editar dia e horário"
   const [serviceId, setServiceId] = useState(appt.serviceId || '');
   const [barberId, setBarberId] = useState(appt.barberId || '');
   const [notes, setNotes] = useState(appt.notes || '');
@@ -28,6 +29,23 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const activeProducts = products.filter((p) => p.active);
   const productsTotal = items.reduce((s, it) => s + (products.find((p) => p.id === it.productId)?.price || 0) * it.qty, 0);
   const t = todayISO();
+  // semanas e dias para remarcar: a do corte e, se o cliente avisou que não vem, as próximas
+  const thisWeek = weekStart(t);
+  const daysOf = (w) => Array.from({ length: 7 }, (_, i) => addDays(w, i))
+    .filter((d) => d === appt.date || (!closedWeekdays.includes(parseISO(d).getDay()) && (w === wk || d >= t)));
+  const firstWeek = wk < thisWeek ? wk : thisWeek;
+  const lastWeek = addDays(wk > thisWeek ? wk : thisWeek, 56);
+  const weeks = [];
+  if (appt.guestName) weeks.push(wk);
+  else for (let w = firstWeek; w <= lastWeek; w = addDays(w, 7)) if (w === wk || (w >= thisWeek && daysOf(w).length)) weeks.push(w);
+  const weekName = (w) => `${w === thisWeek ? 'Esta semana' : w === addDays(thisWeek, 7) ? 'Próxima semana' : 'Semana'} · ${dm(w)} a ${dm(addDays(w, 6))}`;
+  const chooseWeek = (w) => {
+    const days = daysOf(w);
+    const same = addDays(w, (parseISO(appt.date).getDay() + 6) % 7);
+    setWeek(w);
+    setDate(w === wk ? appt.date : days.includes(same) ? same : days[0]);
+  };
+  const nextWeek = weeks.find((w) => w > wk);
   // valor do serviço conforme quem faz: ADM ou colaborador
   const barberRole = barbers.find((b) => b.id === barberId)?.role;
   const servicePrice = (s) => (barberRole === 'collaborator' && s.priceCollaborator != null ? s.priceCollaborator : s.price);
@@ -55,8 +73,8 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const save = () => run(saveBase, date !== appt.date || time !== appt.time ? 'Corte realocado ✔' : 'Alterações salvas');
   const setStatus = (status) =>
     run(async () => {
-      await saveBase();
-      await api(`/appointments/${appt.id}/status`, { method: 'POST', body: { status, serviceId, products: items, extras } });
+      const saved = await saveBase();
+      await api(`/appointments/${saved.id}/status`, { method: 'POST', body: { status, serviceId, products: items, extras } });
     }, status === 'done' ? 'Corte registrado ✔' : status === 'missed' ? 'Falta registrada' : 'Corte reaberto');
 
   const addItem = () => activeProducts[0] && setItems([...items, { productId: activeProducts[0].id, qty: 1 }]);
@@ -125,20 +143,42 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
       {isAdmin && !isDone && (
         <div className="card" style={{ background: 'var(--surface-2)' }}>
-          <h3 style={{ marginBottom: 10 }}>Remarcar este corte</h3>
+          <h3 style={{ marginBottom: 10 }}>Editar dia e horário</h3>
+          {nextWeek && week === wk && (
+            <button type="button" className="btn sm" style={{ marginBottom: 12 }} onClick={() => chooseWeek(nextWeek)}>
+              Avisou que não vem: passar para a semana seguinte
+            </button>
+          )}
           <div className="form-grid">
-            <Field label="Nova data (mesma semana)">
+            {weeks.length > 1 && (
+              <Field label="Semana" full>
+                <select className="input" value={week} onChange={(e) => chooseWeek(e.target.value)}>
+                  {weeks.map((w) => <option key={w} value={w}>{weekName(w)}</option>)}
+                </select>
+              </Field>
+            )}
+            <Field label="Novo dia">
               <select className="input" value={date} onChange={(e) => setDate(e.target.value)}>
-                {Array.from({ length: 7 }, (_, i) => addDays(wk, i))
-                  .filter((d) => d === appt.date || !closedWeekdays.includes(parseISO(d).getDay()))
-                  .map((d) => <option key={d} value={d}>{dateLong(d)}</option>)}
+                {daysOf(week).map((d) => <option key={d} value={d}>{dateLong(d)}</option>)}
               </select>
             </Field>
             <Field label="Horário">
               <TimeSelect value={time} onChange={setTime} />
             </Field>
           </div>
-          <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.guestName ? ". É o corte do convidado; o do cliente não muda." : " (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes."}</p>
+          {week > wk && (
+            <div className="alert blue small" style={{ marginTop: 10 }}>
+              O cliente volta em <b>{dateLong(date)}</b> e não leva falta. Toque em <b>Salvar</b> para confirmar.
+              <br /><b>Pacote:</b> ele não perde o corte; se precisar, os próximos andam para as semanas seguintes.
+              <br /><b>Paga por mês:</b> fica sem corte até lá e continua normal a partir dessa data.
+            </div>
+          )}
+          {week < wk && (
+            <div className="alert blue small" style={{ marginTop: 10 }}>
+              O cliente volta a ter corte em <b>{dateLong(date)}</b>. Só funciona se ele não tiver outro corte nessa semana.
+            </div>
+          )}
+          {week === wk && <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.guestName ? ". É o corte do convidado; o do cliente não muda." : " (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes."}</p>}
         </div>
       )}
 

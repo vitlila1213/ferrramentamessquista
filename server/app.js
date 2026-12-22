@@ -3,7 +3,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { q, one, tx, hashPassword, checkPassword } from './db.js';
 import {
-  today, currentMonth, ensureRange, ensureMonth, checkRelocation, applyWeekdayChange, httpError as fail,
+  today, currentMonth, ensureRange, ensureMonth, moveCutToWeek, applyWeekdayChange, httpError as fail,
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
   guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport, deleteClient,
@@ -432,18 +432,20 @@ app.put('/api/appointments/:id', STAFF, wrap(async (req, res) => {
     if (req.user.role !== 'admin') throw fail(403, 'Apenas o administrador pode realocar o dia do cliente.');
     if (date && !isDate(date)) throw fail(400, 'Data inválida.');
     if (time && time !== a.time && !isTime(time)) throw fail(400, SLOT_MSG);
-    checkRelocation(a, date || a.date);
     if (date && date !== a.date) await assertOpenWeekday(parseISO(date).getDay());
   }
+  // outra semana (cliente avisou que não vem): no plano mensal quem fica valendo é o corte da semana nova
+  const otherWeek = moved && date && weekKey(date) !== a.weekKey;
+  const id = otherWeek ? await moveCutToWeek(a, date, time || a.time) : a.id;
   await q(
     `update appointments set date = $2, time = $3, service_id = $4, barber_id = $5, notes = $6,
             notified_eve = case when $7 then null else notified_eve end,
             notified_day = case when $7 then null else notified_day end
       where id = $1`,
-    [a.id, date || a.date, time || a.time, serviceId !== undefined ? emptyToNull(serviceId) : a.serviceId,
+    [id, date || a.date, time || a.time, serviceId !== undefined ? emptyToNull(serviceId) : a.serviceId,
       barberId !== undefined ? emptyToNull(barberId) : a.barberId, notes !== undefined ? String(notes) : a.notes, !!moved]
   );
-  const updated = await getAppointment(a.id);
+  const updated = await getAppointment(id);
   if (moved) {
     const d = parseISO(updated.date);
     await sendToUser(updated.clientId, {
