@@ -74,7 +74,7 @@ export default function Agenda() {
       <p className="tiny muted" style={{ margin: '-4px 2px 0' }}>
         {isBarber
           ? 'Toque num corte para registrar o serviço, os produtos ou a falta.'
-          : 'Toque num corte para registrar, escolher o serviço ou editar o dia e o horário (até para outra semana).'}
+          : 'Toque num corte para registrar, escolher o serviço, editar o dia e o horário ou editar o cadastro do cliente.'}
       </p>
 
       {view === 'day' && !searching && (

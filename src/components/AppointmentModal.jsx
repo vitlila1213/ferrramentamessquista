@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { api, addDays, dateLong, dm, money, parseISO, todayISO, weekStart } from '../api.js';
+import { api, addDays, dateLong, dm, money, parseISO, todayISO, weekStart, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Field, Icon, Modal, StatusBadge, TimeSelect, useToast } from '../ui.jsx';
 import { useCatalog } from './useCatalog.js';
 import GuestCutModal from './GuestCutModal.jsx';
+import ClientForm from './ClientForm.jsx';
 
 export default function AppointmentModal({ appt, onClose, onSaved }) {
   const { user } = useAuth();
@@ -14,7 +15,6 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
   const [date, setDate] = useState(appt.date);
   const [time, setTime] = useState(appt.time);
-  const [week, setWeek] = useState(wk); // semana escolhida em "Editar dia e horário"
   const [serviceId, setServiceId] = useState(appt.serviceId || '');
   const [barberId, setBarberId] = useState(appt.barberId || '');
   const [notes, setNotes] = useState(appt.notes || '');
@@ -24,28 +24,23 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [addingGuest, setAddingGuest] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const [client, setClient] = useState(null); // cadastro aberto para edição
 
   const activeServices = services.filter((s) => s.active || s.id === appt.serviceId);
   const activeProducts = products.filter((p) => p.active);
   const productsTotal = items.reduce((s, it) => s + (products.find((p) => p.id === it.productId)?.price || 0) * it.qty, 0);
   const t = todayISO();
-  // semanas e dias para remarcar: a do corte e, se o cliente avisou que não vem, as próximas
+  // novo dia: qualquer data até 8 semanas à frente (convidado: só na mesma semana)
   const thisWeek = weekStart(t);
-  const daysOf = (w) => Array.from({ length: 7 }, (_, i) => addDays(w, i))
-    .filter((d) => d === appt.date || (!closedWeekdays.includes(parseISO(d).getDay()) && (w === wk || d >= t)));
-  const firstWeek = wk < thisWeek ? wk : thisWeek;
-  const lastWeek = addDays(wk > thisWeek ? wk : thisWeek, 56);
-  const weeks = [];
-  if (appt.guestName) weeks.push(wk);
-  else for (let w = firstWeek; w <= lastWeek; w = addDays(w, 7)) if (w === wk || (w >= thisWeek && daysOf(w).length)) weeks.push(w);
-  const weekName = (w) => `${w === thisWeek ? 'Esta semana' : w === addDays(thisWeek, 7) ? 'Próxima semana' : 'Semana'} · ${dm(w)} a ${dm(addDays(w, 6))}`;
-  const chooseWeek = (w) => {
-    const days = daysOf(w);
-    const same = addDays(w, (parseISO(appt.date).getDay() + 6) % 7);
-    setWeek(w);
-    setDate(w === wk ? appt.date : days.includes(same) ? same : days[0]);
-  };
-  const nextWeek = weeks.find((w) => w > wk);
+  const week = date ? weekStart(date) : wk;
+  const minDate = appt.guestName || wk < t ? wk : t;
+  const maxDate = addDays(appt.guestName ? wk : addDays(wk > thisWeek ? wk : thisWeek, 56), 6);
+  const dateError = !date ? 'Escolha o dia.'
+    : date === appt.date ? ''
+      : closedWeekdays.includes(parseISO(date).getDay()) ? `A barbearia fecha ${WEEKDAYS[parseISO(date).getDay()].toLowerCase()}. Escolha outro dia.`
+        : date < minDate || (week !== wk && date < t) ? 'Escolha um dia de hoje em diante.'
+          : date > maxDate ? (appt.guestName ? 'O corte do convidado só muda dentro da mesma semana.' : `Escolha um dia até ${dm(maxDate)}.`)
+            : '';
   // valor do serviço conforme quem faz: ADM ou colaborador
   const barberRole = barbers.find((b) => b.id === barberId)?.role;
   const servicePrice = (s) => (barberRole === 'collaborator' && s.priceCollaborator != null ? s.priceCollaborator : s.price);
@@ -84,6 +79,12 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
 
   const undoGuest = () => run(() => api(`/appointments/${appt.id}/guest`, { method: 'DELETE' }), `Corte devolvido para ${appt.clientName.trim()} ✔`);
 
+  const openClient = async () => {
+    setBusy(true);
+    try { setClient(await api(`/clients/${appt.clientId}`)); } catch (e) { toast(e.message, 'error'); } finally { setBusy(false); }
+  };
+  if (client) return <ClientForm client={client} onClose={() => setClient(null)} onSaved={onSaved} />;
+
   if (addingGuest) {
     return <GuestCutModal client={{ id: appt.clientId, name: appt.clientName }} date={appt.date} onClose={() => setAddingGuest(false)} onSaved={onSaved} />;
   }
@@ -97,11 +98,11 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
           {isDone ? (
             <button className="btn" disabled={busy} onClick={() => setStatus('scheduled')}>Reabrir</button>
           ) : (
-            <button className="btn danger" disabled={busy || date > t} onClick={() => setStatus('missed')}>Faltou</button>
+            <button className="btn danger" disabled={busy || !!dateError || date > t} onClick={() => setStatus('missed')}>Faltou</button>
           )}
-          <button className="btn" disabled={busy} onClick={save}>Salvar</button>
+          <button className="btn" disabled={busy || !!dateError} onClick={save}>Salvar</button>
           {appt.status !== 'done' && (
-            <button className="btn primary" disabled={busy || date > t} onClick={() => setStatus('done')} title={date > t ? 'Só é possível concluir no dia do corte' : ''}>
+            <button className="btn primary" disabled={busy || !!dateError || date > t} onClick={() => setStatus('done')} title={date > t ? 'Só é possível concluir no dia do corte' : ''}>
               <Icon name="check" />Realizado
             </button>
           )}
@@ -116,7 +117,10 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
           <div style={{ fontWeight: 600 }}>{dateLong(appt.date)} · {appt.time}</div>
           <div className="tiny muted">Semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.clientPhone ? ` · ${appt.clientPhone}` : ''}</div>
         </div>
-        <StatusBadge appt={appt} />
+        <div className="row">
+          <StatusBadge appt={appt} />
+          {isAdmin && <button className="btn sm" disabled={busy} onClick={openClient}><Icon name="edit" />Editar cadastro</button>}
+        </div>
       </div>
 
       {appt.guestName ? (
@@ -144,41 +148,31 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
       {isAdmin && !isDone && (
         <div className="card" style={{ background: 'var(--surface-2)' }}>
           <h3 style={{ marginBottom: 10 }}>Editar dia e horário</h3>
-          {nextWeek && week === wk && (
-            <button type="button" className="btn sm" style={{ marginBottom: 12 }} onClick={() => chooseWeek(nextWeek)}>
-              Avisou que não vem: passar para a semana seguinte
-            </button>
-          )}
           <div className="form-grid">
-            {weeks.length > 1 && (
-              <Field label="Semana" full>
-                <select className="input" value={week} onChange={(e) => chooseWeek(e.target.value)}>
-                  {weeks.map((w) => <option key={w} value={w}>{weekName(w)}</option>)}
-                </select>
-              </Field>
-            )}
-            <Field label="Novo dia">
-              <select className="input" value={date} onChange={(e) => setDate(e.target.value)}>
-                {daysOf(week).map((d) => <option key={d} value={d}>{dateLong(d)}</option>)}
-              </select>
+            <Field label="Dia deste corte">
+              <input className="input" type="date" value={date} min={minDate} max={maxDate} onChange={(e) => setDate(e.target.value)} />
             </Field>
             <Field label="Horário">
               <TimeSelect value={time} onChange={setTime} />
             </Field>
           </div>
-          {week > wk && (
+          {dateError && <div className="alert red small" style={{ marginTop: 10 }}>{dateError}</div>}
+          {!dateError && week > wk && (
             <div className="alert blue small" style={{ marginTop: 10 }}>
               O cliente volta em <b>{dateLong(date)}</b> e não leva falta. Toque em <b>Salvar</b> para confirmar.
               <br /><b>Pacote:</b> ele não perde o corte; se precisar, os próximos andam para as semanas seguintes.
               <br /><b>Paga por mês:</b> fica sem corte até lá e continua normal a partir dessa data.
             </div>
           )}
-          {week < wk && (
+          {!dateError && week < wk && (
             <div className="alert blue small" style={{ marginTop: 10 }}>
               O cliente volta a ter corte em <b>{dateLong(date)}</b>. Só funciona se ele não tiver outro corte nessa semana.
             </div>
           )}
-          {week === wk && <p className="tiny muted" style={{ marginTop: 8 }}>Muda só este corte, dentro da semana de {dm(wk)} a {dm(addDays(wk, 6))}{appt.guestName ? ". É o corte do convidado; o do cliente não muda." : " (1 corte por semana). Para mudar o dia de toda semana, edite o cliente em Clientes."}</p>}
+          <p className="tiny muted" style={{ marginTop: 8 }}>
+            {date && date !== appt.date && !dateError && <><b>{dateLong(date)}</b> · </>}
+            {appt.guestName ? 'Muda só o corte do convidado, dentro da mesma semana.' : 'Muda só este corte. Para mudar o dia de toda semana, use “Editar cadastro”.'}
+          </p>
         </div>
       )}
 
