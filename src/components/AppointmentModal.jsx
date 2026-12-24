@@ -55,8 +55,8 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const run = async (fn, msg) => {
     setBusy(true);
     try {
-      await fn();
-      toast(msg);
+      const r = await fn();
+      toast(r?.removed ? 'Lançamento desfeito: o corte sem pagamento foi retirado' : msg);
       onSaved();
     } catch (e) {
       toast(e.message, 'error');
@@ -69,7 +69,7 @@ export default function AppointmentModal({ appt, onClose, onSaved }) {
   const setStatus = (status) =>
     run(async () => {
       const saved = await saveBase();
-      await api(`/appointments/${saved.id}/status`, { method: 'POST', body: { status, serviceId, products: items, extras } });
+      return api(`/appointments/${saved.id}/status`, { method: 'POST', body: { status, serviceId, products: items, extras } });
     }, status === 'done' ? 'Corte registrado ✔' : status === 'missed' ? 'Falta registrada' : 'Corte reaberto');
 
   const addItem = () => activeProducts[0] && setItems([...items, { productId: activeProducts[0].id, qty: 1 }]);

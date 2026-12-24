@@ -196,7 +196,7 @@ export async function payPackagesAhead(sub, count, method, client) {
   if (!isPackage(sub)) throw httpError(400, 'Pagamento adiantado é só para quem paga por pacote ou por semana.');
   const n = Math.floor(Number(count));
   if (!(n >= 1 && n <= 12)) throw httpError(400, 'Escolha de 1 a 12.');
-  const run = (fn) => (client ? fn(client) : tx(fn)); // client: já dentro de uma transação
+  const run = (fn) => (client !== undefined ? fn(client) : tx(fn)); // client: já dentro de uma transação (null = a do pool)
   return run(async (c) => {
     await q('select id from subscriptions where id = $1 for update', [sub.id], c);
     const paidNos = [];
@@ -434,6 +434,77 @@ export async function applyWeekdayChange(sub, client) {
     [sub.id, offset, sub.time, today()],
     client
   );
+}
+
+// ---------- corte lançado sem pagamento (paga depois) ----------
+/**
+ * Pacote acabou e o cliente cortou antes de renovar: lança o corte já como realizado.
+ * Ele conta como corte do pacote seguinte, cuja cobrança fica pendente. Os outros cortes desse
+ * pacote só entram na agenda quando ela for paga. Aceita data passada (depois do último corte).
+ * `client`: conexão já dentro de uma transação (null = a do pool); sem ele, abre uma transação.
+ */
+export async function launchUnpaidCut(subId, { date, time, serviceId, barberId, userId }, client) {
+  const t = today();
+  if (date > t) throw httpError(400, 'Só dá para lançar um corte de hoje ou de um dia que já passou.');
+  const run = (fn) => (client !== undefined ? fn(client) : tx(fn));
+  return run(async (c) => {
+    const sub = await one('select * from subscriptions where id = $1 for update', [subId], c);
+    if (!isPackage(sub) || sub.status !== 'active') throw httpError(400, 'Só dá para lançar assim o corte de quem tem pacote ativo.');
+    await ensureAppointments(t, t, c, sub.id);
+    const cuts = (await cutsOf([sub], c)).get(sub.id) || [];
+    const waiting = cuts.find((x) => x.status === 'scheduled' && x.date >= t);
+    if (waiting) {
+      const d = waiting.date;
+      throw httpError(400, `O cliente ainda tem corte na agenda (${d.slice(8, 10)}/${d.slice(5, 7)}). Abra esse corte e mude o dia dele.`);
+    }
+    const last = cuts.at(-1);
+    if (last && weekKey(date) <= last.weekKey) throw httpError(400, 'O cliente já tem corte nessa semana. Escolha um dia depois da semana do último corte.');
+    const made = await one(
+      `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id, status, completed_at, completed_by)
+       values ($1, $2, $3, $4, $5, $6, $7, 'done', now(), $8) returning id`,
+      [sub.clientId, sub.id, date, time, weekKey(date), serviceId, barberId, userId || null],
+      c
+    );
+    // 1º corte do pacote: a cobrança dele nasce pendente, com vencimento no dia do corte
+    const pack = (await packagesFor(sub, c)).at(-1);
+    if (!(await one('select 1 from payments where subscription_id = $1 and package_no = $2', [sub.id, pack.no], c))) {
+      await q(
+        `insert into payments (client_id, subscription_id, month, amount, package_no, due_date) values ($1, $2, $3, $4, $5, $6)`,
+        [sub.clientId, sub.id, pack.month, sub.price, pack.no, pack.start],
+        c
+      );
+    }
+    return { id: made.id, packageNo: pack.no, amount: Number(sub.price) };
+  });
+}
+
+/**
+ * Reabrir um corte lançado sem pagamento é desfazer o lançamento: apaga o corte (o estoque volta)
+ * e, se era o único do pacote, a cobrança pendente. Devolve false se não for esse o caso.
+ */
+export async function undoUnpaidCut(appt, client) {
+  if (appt.guestName || appt.status === 'scheduled') return false;
+  const run = (fn) => (client !== undefined ? fn(client) : tx(fn));
+  return run(async (c) => {
+    const sub = await one('select * from subscriptions where id = $1 for update', [appt.subscriptionId], c);
+    if (!isPackage(sub)) return false;
+    const size = Number(sub.cutsPerCycle);
+    const cuts = (await cutsOf([sub], c)).get(sub.id) || [];
+    const { last } = await one(`select coalesce(max(package_no), 0)::int as last from payments where subscription_id = $1 and status = 'paid'`, [sub.id], c);
+    if (cuts.at(-1)?.id !== appt.id || cuts.length <= size * Math.max(1, last)) return false;
+    await q(
+      `update products p set stock = p.stock + x.qty from (
+         select product_id, sum(qty)::int as qty from appointment_products where appointment_id = $1 group by product_id) x
+        where p.id = x.product_id`,
+      [appt.id],
+      c
+    );
+    await q('delete from appointments where id = $1', [appt.id], c);
+    if ((cuts.length - 1) % size === 0) {
+      await q(`delete from payments where subscription_id = $1 and package_no = $2 and status = 'pending'`, [sub.id, Math.ceil(cuts.length / size)], c);
+    }
+    return true;
+  });
 }
 
 // ---------- corte com parente ou amigo ----------

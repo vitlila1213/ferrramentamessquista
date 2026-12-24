@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, apptStatus, currentMonth, dateLong, dm, money, monthLabel, STATUS, WEEKDAYS } from '../api.js';
+import { api, apptStatus, currentMonth, dateLong, dm, money, monthLabel, STATUS, todayISO, WEEKDAYS } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Avatar, ErrorBox, Field, Icon, Loading, Modal, MonthPicker, PayBadge, SubBadge, useLoad, useToast } from '../ui.jsx';
 import ClientForm from '../components/ClientForm.jsx';
@@ -8,6 +8,7 @@ import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
 import GuestCutModal from '../components/GuestCutModal.jsx';
 import PayAheadModal from '../components/PayAheadModal.jsx';
+import UnpaidCutModal, { firstUnpaidDate } from '../components/UnpaidCutModal.jsx';
 import { matches, SearchInput } from '../components/Search.jsx';
 
 export default function ClientDetail() {
@@ -42,11 +43,17 @@ export default function ClientDetail() {
   const sub = c?.subscription;
   const gone = !!c?.deletedAt; // cadastro apagado: só o histórico
 
+  // pacote acabou (ou só tem cortes já usados) e a semana está livre: dá para lançar o corte e cobrar depois
+  const cycle = c?.cycle;
+  const canLaunch = isAdmin && !gone && sub?.status === 'active' && c?.nextDue?.package && !cycle?.renewed
+    && cycle?.cuts?.length > 0 && cycle.used === cycle.cuts.length && firstUnpaidDate(cycle.cuts.at(-1).date) <= todayISO();
+
   const appts = (md.data?.weeks || []).map((w) => w.appointment).filter((a) => a && a.date.startsWith(month));
   const count = (s) => appts.filter((a) => apptStatus(a) === s).length;
 
   // pacote/semana: registra o pagamento (1 ou vários de uma vez) e libera os próximos cortes
   const [paying, setPaying] = useState(false);
+  const [launching, setLaunching] = useState(false); // lançar corte sem pagamento
 
   const togglePay = async () => {
     const p = md.data.payment;
@@ -118,6 +125,7 @@ export default function ClientDetail() {
           <div className="card" style={{ marginTop: 14, '--glass': 'rgba(255,255,255,.03)', '--shadow': '0 0 0 transparent' }}>
             <div className="row between wrap" style={{ marginBottom: 10 }}>
               <h3>Pacote {c.cycle.no} · {c.cycle.used} de {c.cycle.size} cortes usados</h3>
+              {canLaunch && <button className="btn sm" onClick={() => setLaunching(true)}><Icon name="scissors" />Lançar corte (paga depois)</button>}
               {isAdmin && c.nextDue?.package && (
                 <button className="btn sm success" onClick={() => setPaying(true)}>
                   {Number(sub.cutsPerCycle) === 1 ? 'Registrar pagamento (1 ou mais semanas)' : c.nextDue.packageNo > c.cycle.no ? 'Renovar: registrar pagamento' : `Registrar pagamento do pacote ${c.nextDue.packageNo}`}
@@ -261,6 +269,7 @@ export default function ClientDetail() {
       )}
 
       {paying && c.nextDue && <PayAheadModal due={{ ...c.nextDue, clientId: c.id, name: c.name, size: c.nextDue.size || sub.cutsPerCycle }} onClose={() => setPaying(false)} onSaved={reloadAll} />}
+      {launching && canLaunch && <UnpaidCutModal client={c} lastDate={cycle.cuts.at(-1).date} onClose={() => setLaunching(false)} onSaved={() => { setLaunching(false); reloadAll(); }} />}
       {addingGuest && <GuestCutModal client={{ id: c.id, name: c.name }} onClose={() => setAddingGuest(false)} onSaved={() => { setAddingGuest(false); reloadAll(); }} />}
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}
       {open && <AppointmentModal appt={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); reloadAll(); }} />}

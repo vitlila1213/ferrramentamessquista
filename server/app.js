@@ -7,6 +7,7 @@ import {
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
   guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport, deleteClient,
+  launchUnpaidCut, undoUnpaidCut,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -508,6 +509,18 @@ app.post('/api/clients/:id/guest-cuts', STAFF, wrap(async (req, res) => {
   res.json({ id: made.id, takenDate: made.takenDate, remaining: after.available.length });
 }));
 
+// Pacote acabou e o cliente cortou antes de renovar: lança o corte feito e deixa a cobrança pendente.
+app.post('/api/clients/:id/unpaid-cut', ADMIN, wrap(async (req, res) => {
+  const sub = await guestSub(req);
+  const { date, time, serviceId } = req.body;
+  if (!isDate(date)) throw fail(400, 'Escolha a data do corte.');
+  if (!isTime(time)) throw fail(400, SLOT_MSG);
+  if (!isUUID(serviceId)) throw fail(400, 'Escolha o serviço realizado.');
+  await assertOpenWeekday(parseISO(date).getDay());
+  const barberId = isUUID(req.body.barberId) ? req.body.barberId : sub.barberId;
+  res.json(await launchUnpaidCut(sub.id, { date, time, serviceId, barberId, userId: req.user.id }));
+}));
+
 app.delete('/api/appointments/:id/guest', STAFF, wrap(async (req, res) => {
   const a = isUUID(req.params.id) ? await getAppointment(req.params.id) : null;
   if (!a || !a.guestName) throw fail(404, 'Corte de convidado não encontrado.');
@@ -523,6 +536,8 @@ app.post('/api/appointments/:id/status', STAFF, wrap(async (req, res) => {
   const { status, serviceId, products, extras, notes } = req.body;
   if (!['scheduled', 'done', 'missed'].includes(status)) throw fail(400, 'Status inválido.');
   if (status === 'done' && a.date > today()) throw fail(400, 'Não é possível concluir um corte em data futura. Realoque para hoje primeiro.');
+  // reabrir um corte lançado sem pagamento desfaz o lançamento
+  if (status === 'scheduled' && (await undoUnpaidCut(a))) return res.json({ id: a.id, removed: true });
   const svc = serviceId !== undefined ? emptyToNull(serviceId) : a.serviceId;
   if (status === 'done' && !svc) throw fail(400, 'Escolha o serviço realizado.');
   const done = status === 'done';
