@@ -51,7 +51,7 @@ Lembretes: o `vercel.json` agenda `/api/cron/reminders` às 8h e 19h (horário d
 
 **Barbeiro (colaborador)** — login próprio (criado em Equipe); vê só a própria agenda, sem nenhum valor; registra corte (serviço + produtos) e faltas.
 
-Também no admin: corte lançado sem pagamento quando o pacote acabou (conta no pacote seguinte e a cobrança fica pendente), vencimento da mensalidade por cliente (dia 1–28), card de vencimentos próximos/vencidos com WhatsApp e "Pago", lembrete push de renovação (3 dias antes e no dia), quem faltou no mês, selo pago/pendente na lista de clientes, histórico completo de cortes e pagamentos na ficha e dias em que a barbearia fecha (padrão: domingo).
+Também no admin: lançar um corte já feito em qualquer semana livre (usa um corte liberado ou, se o pacote acabou, conta no seguinte e deixa a cobrança pendente), escolher o dia em que o cliente pagou (e corrigir depois, no histórico de pagamentos), vencimento da mensalidade por cliente (dia 1–28), card de vencimentos próximos/vencidos com WhatsApp e "Pago", lembrete push de renovação (3 dias antes e no dia), quem faltou no mês, selo pago/pendente na lista de clientes, histórico completo de cortes e pagamentos na ficha e dias em que a barbearia fecha (padrão: domingo).
 
 **Cliente** — próximo corte, semanas do mês, plano/pagamento, histórico e notificações.
 

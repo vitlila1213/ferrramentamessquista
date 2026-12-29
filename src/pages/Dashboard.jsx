@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, currentMonth, money, monthShort, monthLabel, dateLong, dm, todayISO } from '../api.js';
-import { ErrorBox, Icon, Loading, MonthPicker, StatusBadge, useLoad, useToast } from '../ui.jsx';
+import { ErrorBox, Icon, Loading, MonthPicker, StatusBadge, useLoad } from '../ui.jsx';
 import AppointmentModal from '../components/AppointmentModal.jsx';
 import PayAheadModal from '../components/PayAheadModal.jsx';
+import PaymentModal from '../components/PaymentModal.jsx';
 
 const short = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1).replace('.', ',')}k` : Math.round(v).toString());
 
@@ -65,20 +66,8 @@ const waLink = (d) => {
 };
 
 function DueCard({ due, onPaid }) {
-  const toast = useToast();
-  const [busy, setBusy] = useState(null);
-  const [paying, setPaying] = useState(null); // pacote/semana: escolhe quantos pagar
+  const [paying, setPaying] = useState(null); // pacote/semana: escolhe quantos pagar; mensal: só o dia e a forma
   const list = [...due.overdue, ...due.upcoming];
-  const pay = async (d) => {
-    if (d.package) return setPaying(d);
-    setBusy(d.clientId + d.month);
-    try {
-      if (d.paymentId) await api(`/payments/${d.paymentId}`, { method: 'POST', body: { status: 'paid', method: 'pix' } });
-      else await api('/payments/renew', { method: 'POST', body: { clientId: d.clientId, month: d.month, packageNo: d.packageNo, dueDate: d.dueDate, method: 'pix' } });
-      toast(`Renovação de ${d.name} registrada ✔`);
-      onPaid();
-    } catch (e) { toast(e.message, 'error'); } finally { setBusy(null); }
-  };
   return (
     <div className="card pad-0">
       <div className="card-head" style={{ padding: '16px 18px 0' }}>
@@ -101,12 +90,13 @@ function DueCard({ due, onPaid }) {
                 </div>
               </div>
               {wa && <a className="btn sm" href={wa} target="_blank" rel="noreferrer" title="Lembrar pelo WhatsApp">WhatsApp</a>}
-              <button className="btn sm success" disabled={busy === d.clientId + d.month} onClick={() => pay(d)}>Pago</button>
+              <button className="btn sm success" onClick={() => setPaying(d)}>Pago</button>
             </div>
           );
         })}
       </div>
-      {paying && <PayAheadModal due={paying} onClose={() => setPaying(null)} onSaved={onPaid} />}
+      {paying && !paying.package && <PaymentModal payment={{ ...paying, label: `Mensalidade ${monthLabel(paying.month)}` }} onClose={() => setPaying(null)} onSaved={onPaid} />}
+      {paying?.package && <PayAheadModal due={paying} onClose={() => setPaying(null)} onSaved={onPaid} />}
     </div>
   );
 }

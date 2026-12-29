@@ -2,15 +2,16 @@ import { apptStatus, dm, STATUS, wdShort } from '../api.js';
 import { Icon } from '../ui.jsx';
 
 /** Grade com as semanas do mês: dia marcado e se o cliente já foi. */
-export default function WeekCards({ weeks, onOpen }) {
+export default function WeekCards({ weeks, onOpen, canLaunch, onLaunch }) {
   return (
     <div className="weeks">
       {weeks.map((w) => {
         const a = w.appointment;
         const st = a ? STATUS[apptStatus(a)] : null;
-        const Tag = onOpen && a ? 'button' : 'div';
+        const launch = !a && !!canLaunch?.(w); // semana livre: dá para lançar um corte já feito
+        const Tag = (onOpen && a) || launch ? 'button' : 'div';
         return (
-          <Tag key={a?.id || w.weekKey} className={`week ${w.isCurrent ? 'current' : ''}`} onClick={onOpen && a ? () => onOpen(a) : undefined}>
+          <Tag key={a?.id || w.weekKey} className={`week ${w.isCurrent ? 'current' : ''}`} onClick={launch ? () => onLaunch(w) : onOpen && a ? () => onOpen(a) : undefined}>
             <div className="row between">
               <span className="wk">Semana {w.n}{w.isCurrent ? ' · atual' : ''}</span>
               {st && <span className={`badge ${st.cls}`}>{st.label}</span>}
@@ -32,6 +33,7 @@ export default function WeekCards({ weeks, onOpen }) {
             ) : (
               <span className="small faint">{w.traded ? 'Corte usado com um convidado' : w.skipped ? 'Avisou que não vinha · não conta falta' : 'Sem corte nesta semana'}</span>
             )}
+            {launch && <span className="small gold" style={{ fontWeight: 600 }}><Icon name="plus" size={12} /> Lançar corte</span>}
           </Tag>
         );
       })}

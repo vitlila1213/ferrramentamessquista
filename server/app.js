@@ -7,7 +7,7 @@ import {
   publicUser, listClients, getClient, getAppointment, clientMonth, monthReport, dashboard, parseISO, WEEKDAYS, pad,
   weekKey, addDays, clientHistory, backfillFromStart, ensureAppointments, teamReport, cutCommission,
   guestBalance, useGuestCut, undoGuestCut, payPackagesAhead, painelExport, deleteClient,
-  launchUnpaidCut, undoUnpaidCut,
+  launchCut, undoUnpaidCut, paidStamp, updatePayment,
 } from './logic.js';
 import { publicKey, sendToUser, runReminders } from './push.js';
 
@@ -509,8 +509,9 @@ app.post('/api/clients/:id/guest-cuts', STAFF, wrap(async (req, res) => {
   res.json({ id: made.id, takenDate: made.takenDate, remaining: after.available.length });
 }));
 
-// Pacote acabou e o cliente cortou antes de renovar: lança o corte feito e deixa a cobrança pendente.
-app.post('/api/clients/:id/unpaid-cut', ADMIN, wrap(async (req, res) => {
+// Lança um corte já feito (hoje ou dia que passou): usa um corte liberado ou, se o pacote acabou,
+// deixa a cobrança do próximo pendente. (/unpaid-cut: nome antigo, para apps ainda não atualizados)
+app.post(['/api/clients/:id/launch-cut', '/api/clients/:id/unpaid-cut'], ADMIN, wrap(async (req, res) => {
   const sub = await guestSub(req);
   const { date, time, serviceId } = req.body;
   if (!isDate(date)) throw fail(400, 'Escolha a data do corte.');
@@ -518,7 +519,7 @@ app.post('/api/clients/:id/unpaid-cut', ADMIN, wrap(async (req, res) => {
   if (!isUUID(serviceId)) throw fail(400, 'Escolha o serviço realizado.');
   await assertOpenWeekday(parseISO(date).getDay());
   const barberId = isUUID(req.body.barberId) ? req.body.barberId : sub.barberId;
-  res.json(await launchUnpaidCut(sub.id, { date, time, serviceId, barberId, userId: req.user.id }));
+  res.json(await launchCut(sub.id, { date, time, serviceId, barberId, userId: req.user.id }));
 }));
 
 app.delete('/api/appointments/:id/guest', STAFF, wrap(async (req, res) => {
@@ -583,6 +584,13 @@ app.post('/api/appointments/:id/status', STAFF, wrap(async (req, res) => {
 }));
 
 // ---------- pagamentos ----------
+/** Dia em que o cliente pagou (vazio = hoje). */
+const parsePaidOn = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  if (!realDate(v)) throw fail(400, 'Data do pagamento inválida.');
+  if (v > today()) throw fail(400, 'A data do pagamento não pode ser depois de hoje.');
+  return v;
+};
 app.get('/api/payments', ADMIN, wrap(async (req, res) => {
   const month = monthQ(req);
   await ensureMonth(month);
@@ -597,10 +605,10 @@ app.post('/api/payments/renew', ADMIN, wrap(async (req, res) => {
   const pkg = Number(packageNo) > 0 ? Number(packageNo) : 0; // 0 = mensal
   const p = await one(
     `insert into payments (client_id, subscription_id, month, amount, status, paid_at, method, package_no, due_date)
-     values ($1, $2, $3, $4, 'paid', now(), $5, $6, $7)
-     on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = now(), method = excluded.method
+     values ($1, $2, $3, $4, 'paid', coalesce($8::timestamptz, now()), $5, $6, $7)
+     on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = excluded.paid_at, method = excluded.method
      returning *`,
-    [clientId, sub.id, month, sub.price, method || 'pix', pkg, isDate(dueDate) ? dueDate : null]
+    [clientId, sub.id, month, sub.price, method || 'pix', pkg, isDate(dueDate) ? dueDate : null, paidStamp(parsePaidOn(req.body.paidOn))]
   );
   // pacote renovado: libera os cortes do novo pacote na agenda
   await ensureAppointments(today(), today(), null, sub.id);
@@ -612,20 +620,14 @@ app.post('/api/payments/advance', ADMIN, wrap(async (req, res) => {
   const { clientId, count, method } = req.body;
   const sub = await one(`select * from subscriptions where client_id = $1 and status = 'active' order by start_date desc limit 1`, [clientId]);
   if (!sub) throw fail(404, 'Assinatura ativa não encontrada.');
-  res.json(await payPackagesAhead(sub, count, method || 'pix'));
+  res.json(await payPackagesAhead(sub, count, method || 'pix', undefined, parsePaidOn(req.body.paidOn)));
 }));
 
 app.post('/api/payments/:id', ADMIN, wrap(async (req, res) => {
   const { status, method, amount } = req.body;
-  const p = await one(
-    `update payments set
-        status = coalesce($2, status),
-        paid_at = case when $2 = 'paid' then now() when $2 = 'pending' then null else paid_at end,
-        method = case when $2 = 'paid' then $3 when $2 = 'pending' then null else method end,
-        amount = coalesce($4, amount)
-      where id = $1 returning *`,
-    [req.params.id, ['paid', 'pending'].includes(status) ? status : null, method || 'pix', amount !== undefined ? Number(amount) : null]
-  );
+  const p = await updatePayment(req.params.id, {
+    status: ['paid', 'pending'].includes(status) ? status : null, method, amount: amount !== undefined ? Number(amount) : null, paidOn: parsePaidOn(req.body.paidOn),
+  });
   if (!p) throw fail(404, 'Cobrança não encontrada.');
   // pacote: pagar/estornar libera ou tira os cortes do pacote na agenda
   if (Number(p.packageNo) > 0) await ensureAppointments(today(), today(), null, p.subscriptionId);

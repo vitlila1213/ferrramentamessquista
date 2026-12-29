@@ -5,6 +5,7 @@ import { ErrorBox, Field, Icon, Loading, MonthPicker, PayBadge, useLoad, useToas
 import { BarberSelect, matches, SearchInput } from '../components/Search.jsx';
 import { csvNumber, downloadCSV, makeCSV } from '../csv.js';
 import TeamReport from './TeamReport.jsx';
+import PaymentModal from '../components/PaymentModal.jsx';
 import { painelCSV, painelFilename } from '../painel.js';
 
 const sum = (rows, key) => Math.round(rows.reduce((s, r) => s + Number(r[key] || 0), 0) * 100) / 100;
@@ -239,13 +240,15 @@ function MonthReport({ barber, query, month, setMonth }) {
   const toast = useToast();
   const { data, loading, error, reload } = useLoad(() => api(`/reports?month=${month}${barber ? `&barberId=${barber}` : ''}`), [month, barber]);
   const [payFilter, setPayFilter] = useState('all');
+  const [payment, setPayment] = useState(null);
 
   const exportCSV = () => downloadCSV(toCSV(rows, t), `relatorio-assinaturas-${month}.csv`);
 
   const togglePay = async (r) => {
+    if (r.paymentStatus !== 'paid') return setPayment({ paymentId: r.paymentId, name: r.name, label: `Mensalidade ${monthLabel(month)}` });
     try {
-      await api(`/payments/${r.paymentId}`, { method: 'POST', body: { status: r.paymentStatus === 'paid' ? 'pending' : 'paid', method: 'pix' } });
-      toast(r.paymentStatus === 'paid' ? 'Pagamento estornado' : `Pagamento de ${r.name} registrado ✔`);
+      await api(`/payments/${r.paymentId}`, { method: 'POST', body: { status: 'pending' } });
+      toast('Pagamento estornado');
       reload();
     } catch (e) { toast(e.message, 'error'); }
   };
@@ -269,6 +272,7 @@ function MonthReport({ barber, query, month, setMonth }) {
       </div>
       <h2 className="print-only">{monthLabel(month)}</h2>
       <PainelExport />
+      {payment && <PaymentModal payment={payment} onClose={() => setPayment(null)} onSaved={reload} />}
 
       {error && <ErrorBox error={error} />}
       {loading && !data && <Loading />}

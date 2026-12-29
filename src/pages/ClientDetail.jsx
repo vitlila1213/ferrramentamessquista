@@ -8,7 +8,8 @@ import AppointmentModal from '../components/AppointmentModal.jsx';
 import WeekCards from '../components/WeekCards.jsx';
 import GuestCutModal from '../components/GuestCutModal.jsx';
 import PayAheadModal from '../components/PayAheadModal.jsx';
-import UnpaidCutModal, { firstUnpaidDate } from '../components/UnpaidCutModal.jsx';
+import PaymentModal from '../components/PaymentModal.jsx';
+import LaunchCutModal, { canLaunchCut } from '../components/LaunchCutModal.jsx';
 import { matches, SearchInput } from '../components/Search.jsx';
 
 export default function ClientDetail() {
@@ -43,23 +44,29 @@ export default function ClientDetail() {
   const sub = c?.subscription;
   const gone = !!c?.deletedAt; // cadastro apagado: só o histórico
 
-  // pacote acabou (ou só tem cortes já usados) e a semana está livre: dá para lançar o corte e cobrar depois
-  const cycle = c?.cycle;
-  const canLaunch = isAdmin && !gone && sub?.status === 'active' && c?.nextDue?.package && !cycle?.renewed
-    && cycle?.cuts?.length > 0 && cycle.used === cycle.cuts.length && firstUnpaidDate(cycle.cuts.at(-1).date) <= todayISO();
+  // lançar um corte que já foi feito: pelo botão ou tocando numa semana livre (mensal: só a que ele avisou que não vinha)
+  const canEdit = isAdmin && !gone && sub?.status === 'active';
+  const canLaunch = canEdit && canLaunchCut(c);
+  const canLaunchWeek = (w) => canEdit && !w.traded && w.weekKey <= todayISO() && w.weekEnd >= sub.startDate && (canLaunch || w.skipped);
 
   const appts = (md.data?.weeks || []).map((w) => w.appointment).filter((a) => a && a.date.startsWith(month));
   const count = (s) => appts.filter((a) => apptStatus(a) === s).length;
 
   // pacote/semana: registra o pagamento (1 ou vários de uma vez) e libera os próximos cortes
   const [paying, setPaying] = useState(false);
-  const [launching, setLaunching] = useState(false); // lançar corte sem pagamento
+  const [payment, setPayment] = useState(null); // uma cobrança: registrar o pagamento ou corrigir a data
+  const openPayment = (p) => setPayment({
+    paymentId: p.id, name: c.name, amount: p.amount, paidAt: p.status === 'paid' ? p.paidAt : null, method: p.method,
+    label: `Mensalidade ${monthLabel(p.month)}${Number(p.packageNo) > 0 ? ` · ${Number(sub?.cutsPerCycle) === 1 ? 'semana' : 'pacote'} ${p.packageNo}` : ''}`,
+  });
+  const [launching, setLaunching] = useState(null); // lançar corte já feito: { week } (semana tocada) ou {}
 
   const togglePay = async () => {
     const p = md.data.payment;
+    if (p.status !== 'paid') return openPayment(p);
     try {
-      await api(`/payments/${p.id}`, { method: 'POST', body: { status: p.status === 'paid' ? 'pending' : 'paid', method: 'pix' } });
-      toast(p.status === 'paid' ? 'Pagamento estornado' : 'Pagamento registrado ✔');
+      await api(`/payments/${p.id}`, { method: 'POST', body: { status: 'pending' } });
+      toast('Pagamento estornado');
       md.reload();
       hist.reload();
       client.reload();
@@ -125,7 +132,7 @@ export default function ClientDetail() {
           <div className="card" style={{ marginTop: 14, '--glass': 'rgba(255,255,255,.03)', '--shadow': '0 0 0 transparent' }}>
             <div className="row between wrap" style={{ marginBottom: 10 }}>
               <h3>Pacote {c.cycle.no} · {c.cycle.used} de {c.cycle.size} cortes usados</h3>
-              {canLaunch && <button className="btn sm" onClick={() => setLaunching(true)}><Icon name="scissors" />Lançar corte (paga depois)</button>}
+              {canLaunch && <button className="btn sm" onClick={() => setLaunching({})}><Icon name="scissors" />Lançar corte já feito</button>}
               {isAdmin && c.nextDue?.package && (
                 <button className="btn sm success" onClick={() => setPaying(true)}>
                   {Number(sub.cutsPerCycle) === 1 ? 'Registrar pagamento (1 ou mais semanas)' : c.nextDue.packageNo > c.cycle.no ? 'Renovar: registrar pagamento' : `Registrar pagamento do pacote ${c.nextDue.packageNo}`}
@@ -194,7 +201,7 @@ export default function ClientDetail() {
               <b>Mudar o dia fixo de toda semana:</b>{' '}
               <button className="login-link" onClick={() => setEditing(true)}>editar o cliente</button> e trocar "Dia fixo da semana".
             </div>}
-            <WeekCards weeks={md.data.weeks} onOpen={(a) => setOpen({ ...a, clientName: c.name, clientPhone: c.phone })} />
+            <WeekCards weeks={md.data.weeks} canLaunch={canLaunchWeek} onLaunch={(w) => setLaunching({ week: w.weekKey })} onOpen={(a) => setOpen({ ...a, clientName: c.name, clientPhone: c.phone })} />
           </div>
         </>
       )}
@@ -239,6 +246,7 @@ export default function ClientDetail() {
                     Vencimento {dm(p.dueDate)}{p.paidAt ? ` · pago em ${new Date(p.paidAt).toLocaleDateString('pt-BR')}` : ''}{Number(p.packageNo) > 0 ? ` · ${Number(sub?.cutsPerCycle) === 1 ? 'semana' : 'pacote'} ${p.packageNo}` : ''}{p.method ? ` · ${p.method}` : ''}
                   </div>
                 </div>
+                {isAdmin && p.status === 'paid' && <button className="btn sm" onClick={() => openPayment(p)} title="Corrigir a data ou a forma de pagamento"><Icon name="edit" />Data</button>}
                 <span className="num small">{money(p.amount)}</span>
                 <PayBadge status={p.status} />
               </div>
@@ -268,8 +276,9 @@ export default function ClientDetail() {
         </Modal>
       )}
 
+      {payment && <PaymentModal payment={payment} onClose={() => setPayment(null)} onSaved={reloadAll} />}
       {paying && c.nextDue && <PayAheadModal due={{ ...c.nextDue, clientId: c.id, name: c.name, size: c.nextDue.size || sub.cutsPerCycle }} onClose={() => setPaying(false)} onSaved={reloadAll} />}
-      {launching && canLaunch && <UnpaidCutModal client={c} lastDate={cycle.cuts.at(-1).date} onClose={() => setLaunching(false)} onSaved={() => { setLaunching(false); reloadAll(); }} />}
+      {launching && <LaunchCutModal client={c} week={launching.week} onClose={() => setLaunching(null)} onSaved={() => { setLaunching(null); reloadAll(); }} />}
       {addingGuest && <GuestCutModal client={{ id: c.id, name: c.name }} onClose={() => setAddingGuest(false)} onSaved={() => { setAddingGuest(false); reloadAll(); }} />}
       {editing && <ClientForm client={c} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reloadAll(); }} />}
       {open && <AppointmentModal appt={open} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); reloadAll(); }} />}

@@ -186,15 +186,46 @@ async function cutsOf(subs, client) {
   return map;
 }
 
+/** Momento do pagamento a partir do dia escolhido: hoje (ou vazio) = agora (null); outro dia = meio-dia. */
+export function paidStamp(day) {
+  if (!day || day === today()) return null;
+  const d = parseISO(day);
+  d.setHours(12);
+  return d;
+}
+
+/**
+ * Muda uma cobrança: marca paga/pendente, valor, e o dia e a forma do pagamento.
+ * `paidOn` (AAAA-MM-DD) vale ao marcar como paga ou para corrigir a data de uma que já está paga.
+ */
+export async function updatePayment(id, { status, method, amount, paidOn }, client) {
+  return one(
+    `update payments set
+        status = coalesce($2, status),
+        paid_at = case when $2 = 'pending' then null
+                       when $2 = 'paid' or ($6 and status = 'paid') then coalesce($5::timestamptz, now())
+                       else paid_at end,
+        method = case when $2 = 'pending' then null
+                      when $2 = 'paid' then coalesce($3, 'pix')
+                      when status = 'paid' then coalesce($3, method)
+                      else method end,
+        amount = coalesce($4, amount)
+      where id = $1 returning *`,
+    [id, status || null, method || null, amount ?? null, paidStamp(paidOn), !!paidOn],
+    client
+  );
+}
+
 /**
  * Pagamento adiantado de pacotes (ex.: quem paga por semana e paga 2 semanas de uma vez).
  * Marca como pagos, em ordem, os `count` próximos pacotes ainda não pagos (o que está em aberto
  * primeiro) e libera os cortes de cada um na agenda. Devolve os pacotes pagos e até quando o cliente
  * está coberto.
  */
-export async function payPackagesAhead(sub, count, method, client) {
+export async function payPackagesAhead(sub, count, method, client, paidOn) {
   if (!isPackage(sub)) throw httpError(400, 'Pagamento adiantado é só para quem paga por pacote ou por semana.');
   const n = Math.floor(Number(count));
+  const paidAt = paidStamp(paidOn);
   if (!(n >= 1 && n <= 12)) throw httpError(400, 'Escolha de 1 a 12.');
   const run = (fn) => (client !== undefined ? fn(client) : tx(fn)); // client: já dentro de uma transação (null = a do pool)
   return run(async (c) => {
@@ -216,13 +247,13 @@ export async function payPackagesAhead(sub, count, method, client) {
       }
       const existing = payOf(target.no);
       if (existing) {
-        await q(`update payments set status = 'paid', paid_at = now(), method = $2 where id = $1`, [existing.id, method], c);
+        await q(`update payments set status = 'paid', paid_at = coalesce($3::timestamptz, now()), method = $2 where id = $1`, [existing.id, method, paidAt], c);
       } else {
         await q(
           `insert into payments (client_id, subscription_id, month, amount, status, paid_at, method, package_no, due_date)
-           values ($1, $2, $3, $4, 'paid', now(), $5, $6, $7)
-           on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = now(), method = excluded.method`,
-          [sub.clientId, sub.id, target.month, sub.price, method, target.no, target.start],
+           values ($1, $2, $3, $4, 'paid', coalesce($8::timestamptz, now()), $5, $6, $7)
+           on conflict (subscription_id, month, package_no) do update set status = 'paid', paid_at = excluded.paid_at, method = excluded.method`,
+          [sub.clientId, sub.id, target.month, sub.price, method, target.no, target.start, paidAt],
           c
         );
       }
@@ -334,6 +365,18 @@ export async function ensureRange(from, to) {
 // ---------- realocação ----------
 export const MAX_WEEKS_AHEAD = 8;
 
+/** Pacote: a renovação vence no 1º corte do pacote; as cobranças em aberto acompanham quando ele muda de dia. */
+async function syncPendingDue(sub, c) {
+  for (const p of await packagesFor(sub, c)) {
+    await q(
+      `update payments set due_date = $3::date, month = $4
+        where subscription_id = $1 and package_no = $2 and status = 'pending' and due_date is distinct from $3::date`,
+      [sub.id, p.no, p.start, p.month],
+      c
+    );
+  }
+}
+
 /**
  * Cliente avisou que não vem na semana: passa o corte para outra semana, sem contar falta.
  * - Pacote: o corte muda de semana e os seguintes andam para a frente só o necessário
@@ -411,15 +454,7 @@ export async function moveCutToWeek(appt, date, time, client) {
     }
     // do último para o primeiro: nunca há dois cortes na mesma semana
     for (const m of moves.reverse()) await place(...m);
-    // a renovação vence no 1º corte do pacote: as cobranças em aberto acompanham
-    for (const p of await packagesFor(sub, c)) {
-      await q(
-        `update payments set due_date = $3::date, month = $4
-          where subscription_id = $1 and package_no = $2 and status = 'pending' and due_date is distinct from $3::date`,
-        [sub.id, p.no, p.start, p.month],
-        c
-      );
-    }
+    await syncPendingDue(sub, c);
     return appt.id;
   });
 }
@@ -436,33 +471,56 @@ export async function applyWeekdayChange(sub, client) {
   );
 }
 
-// ---------- corte lançado sem pagamento (paga depois) ----------
+// ---------- lançar um corte que já foi feito ----------
 /**
- * Pacote acabou e o cliente cortou antes de renovar: lança o corte já como realizado.
- * Ele conta como corte do pacote seguinte, cuja cobrança fica pendente. Os outros cortes desse
- * pacote só entram na agenda quando ela for paga. Aceita data passada (depois do último corte).
+ * Lança como realizado um corte de hoje ou de um dia que já passou, numa semana sem corte feito:
+ * - a semana tem corte agendado: é ele, com o dia certo;
+ * - o cliente ainda tem cortes liberados: usa um deles (o último da fila; a quantidade não muda).
+ *   Ex.: pagou e cortou dia 21, mas o pagamento só foi lançado dia 28;
+ * - o pacote acabou (paga depois): conta no pacote seguinte, cuja cobrança fica pendente. Os outros
+ *   cortes desse pacote só entram na agenda quando ela for paga.
+ * Mensal: vale para a semana em que ele tinha avisado que não vinha.
  * `client`: conexão já dentro de uma transação (null = a do pool); sem ele, abre uma transação.
  */
-export async function launchUnpaidCut(subId, { date, time, serviceId, barberId, userId }, client) {
+export async function launchCut(subId, { date, time, serviceId, barberId, userId }, client) {
   const t = today();
   if (date > t) throw httpError(400, 'Só dá para lançar um corte de hoje ou de um dia que já passou.');
   const run = (fn) => (client !== undefined ? fn(client) : tx(fn));
   return run(async (c) => {
     const sub = await one('select * from subscriptions where id = $1 for update', [subId], c);
-    if (!isPackage(sub) || sub.status !== 'active') throw httpError(400, 'Só dá para lançar assim o corte de quem tem pacote ativo.');
-    await ensureAppointments(t, t, c, sub.id);
-    const cuts = (await cutsOf([sub], c)).get(sub.id) || [];
-    const waiting = cuts.find((x) => x.status === 'scheduled' && x.date >= t);
-    if (waiting) {
-      const d = waiting.date;
-      throw httpError(400, `O cliente ainda tem corte na agenda (${d.slice(8, 10)}/${d.slice(5, 7)}). Abra esse corte e mude o dia dele.`);
+    if (sub?.status !== 'active') throw httpError(400, 'A assinatura deste cliente não está ativa.');
+    if (date < sub.startDate) throw httpError(400, 'Esse dia é antes do início do combo deste cliente.');
+    const wk = weekKey(date);
+    await ensureAppointments(isPackage(sub) ? t : wk, isPackage(sub) ? t : addDays(wk, 6), c, sub.id);
+    const own = await q(
+      `select a.id, a.date, a.week_key, a.status, exists (select 1 from appointments g where g.replaces_id = a.id) as traded
+         from appointments a where a.subscription_id = $1 and a.guest_name is null order by a.date`,
+      [sub.id],
+      c
+    );
+    const inWeek = own.find((x) => x.weekKey === wk);
+    if (inWeek?.traded) throw httpError(400, 'O corte dessa semana foi usado com um convidado.');
+    if (inWeek && !['scheduled', 'transferred'].includes(inWeek.status)) {
+      throw httpError(400, 'O cliente já tem corte lançado nessa semana. Abra o corte dela para mudar.');
     }
-    const last = cuts.at(-1);
-    if (last && weekKey(date) <= last.weekKey) throw httpError(400, 'O cliente já tem corte nessa semana. Escolha um dia depois da semana do último corte.');
+    const use = inWeek || (isPackage(sub) ? own.filter((x) => x.status === 'scheduled' && x.date >= t).at(-1) : null);
+    if (use) {
+      await q(
+        `update appointments set date = $2, time = $3, week_key = $4, service_id = $5, barber_id = $6, status = 'done', completed_at = now(), completed_by = $7
+          where id = $1`,
+        [use.id, date, time, wk, serviceId, barberId, userId || null],
+        c
+      );
+      if (isPackage(sub)) await syncPendingDue(sub, c);
+      return { id: use.id, unpaid: false };
+    }
+    if (!isPackage(sub)) throw httpError(400, 'Não há corte para lançar nessa semana.');
+    const last = ((await cutsOf([sub], c)).get(sub.id) || []).at(-1);
+    if (last && wk <= last.weekKey) throw httpError(400, 'O pacote acabou. Escolha um dia depois da semana do último corte, ou registre o pagamento primeiro.');
     const made = await one(
       `insert into appointments (client_id, subscription_id, date, time, week_key, service_id, barber_id, status, completed_at, completed_by)
        values ($1, $2, $3, $4, $5, $6, $7, 'done', now(), $8) returning id`,
-      [sub.clientId, sub.id, date, time, weekKey(date), serviceId, barberId, userId || null],
+      [sub.clientId, sub.id, date, time, wk, serviceId, barberId, userId || null],
       c
     );
     // 1º corte do pacote: a cobrança dele nasce pendente, com vencimento no dia do corte
@@ -474,7 +532,7 @@ export async function launchUnpaidCut(subId, { date, time, serviceId, barberId, 
         c
       );
     }
-    return { id: made.id, packageNo: pack.no, amount: Number(sub.price) };
+    return { id: made.id, unpaid: true, packageNo: pack.no, amount: Number(sub.price) };
   });
 }
 
